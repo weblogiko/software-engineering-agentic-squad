@@ -1,0 +1,77 @@
+# Roadmap and Progress
+
+Tracks the design process and build milestones. Vocabulary lives in `CONTEXT.md`; decisions live in `docs/adr/`. Update this file whenever a milestone, decision or open question changes.
+
+## Status
+
+Phase: **design (grilling session)**. No code yet.
+
+## Decisions made
+
+| # | Decision | Where recorded |
+|---|----------|----------------|
+| 1 | Runner executes everything locally and is a stateless client of the Hub API; Hub never runs Agents and owns the only database | ADR 0001 |
+| 2 | Work state lives on the Board and in PRs; Run Ledger tracks execution | ADR 0001, `CONTEXT.md` |
+| 3 | Fixed pipeline Stages, mapped onto each Board (label fallback) | `CONTEXT.md` (Stage) |
+| 4 | Runs are stateless headless CLI calls, one git worktree per Ticket; PR Trail carries context | `CONTEXT.md` (PR Trail) |
+| 5 | "New" is derived from Board + PRs + Run Ledger, not a watermark; idle Sweeps cost no tokens | `CONTEXT.md` (Run Ledger) |
+| 6 | Run Ledger in the Hub's database: heartbeats, abandoned-Run detection, single-Sweep lock (lease, see 26), retry cap | ADR 0001 |
+| 7 | Humans merge; enforced by scoped tokens and branch protection | ADR 0002 |
+| 8 | Cost: tokens primary, estimated USD from editable price table, "unmeasured" bucket, budget guard | to record in an ADR when built |
+| 9 | Hub is LAN-only config authority; command-bearing config is host-only | ADR 0003 |
+| 10 | PM assigns repo per child Ticket; parent/child links and blocked-by; per-Board linking via Board Adapter | `CONTEXT.md` (Board Adapter) |
+| 11 | QA v1 is static + the repo's own tests; boot-the-app and preview testing deferred | this file |
+| 12 | Presets (Solo dev default, Delivery team, Full squad) with dependency checks and cost warning | this file |
+| 13 | Separate Implementation and Reviewer Agents per Stack | `CONTEXT.md` (Agent, Stack) |
+| 14 | v1 Stacks: Go, Python, JavaScript (Node.js/TypeScript/React/SvelteKit), Rust, Java, C++, C#, OpenTofu (plan-only) | `CONTEXT.md` (Stack) |
+| 15 | Single `needs-human` flag with explanatory comment; lighter `waiting-for-reply` | `CONTEXT.md` |
+| 16 | PM (Triage Run) emits a validated Dispatch Plan; Runner launches every Run | ADR 0004 |
+| 17 | One Go binary, embedded server-rendered UI | ADR 0005 |
+| 18 | OS-native scheduling (launchd/systemd, cron fallback) with pre-flight check each Sweep; Hub on/off switch removes only the schedule unit | ADR 0003 |
+| 19 | New repos are `pending` until access and branch protection are verified | ADR 0002 |
+| 20 | Target hardware includes Raspberry Pi 4 (4GB+): configurable concurrency, log retention | ADR 0001 |
+| 21 | Supported AI platforms: Claude, Codex, Gemini, Cursor; M1 ships Claude and Cursor, behind a Platform Adapter | `CONTEXT.md` |
+| 22 | M1 Stacks: Go and Python (4 language Agents) | this file |
+| 23 | GitHub Board uses GitHub Projects (v2) Status columns for Stages, not labels; mandatory columns: To Do, Ready, In Progress, In Review, Needs Human, Done; optional: Refining, Planned, In QA; other columns ignored; config script offers to create missing ones | this file |
+| 24 | PM owns To Do cards (handle itself, or create child Tickets for PO/Architect); a human alone moves cards to Ready; Architect moves to M2; mandatory columns add Refining | this file |
+| 25 | Agents "spawn" others only by creating child Tickets with a Role field; PM triage dispatches them next Sweep | ADR 0004 |
+| 26 | Sweep lock and per-Ticket claims are leases in the Hub database; local lock file is only a fast pre-check | ADR 0001 |
+| 27 | Manager merged into PM (Triage Run on small tier, Card Run on mid tier); obvious routing is deterministic code | ADR 0004 |
+| 28 | Default schedule 30 min, floor 2 min; tiered models (small/mid/top) with per-Agent override; Reviewer defaults to a different platform than its Implementation Agent when possible | this file |
+| 29 | PR routing is deterministic from PR state and the latest comment (Reviewer, Implementation, or wait for human); 3-round cap then Needs Human; every Agent comment starts with a machine-readable header; green CI required for approval to count (M1) | this file |
+| 30 | From M2, Reviewer requests and human comments go to the Architect for a go/no-go before Implementation; the Architect resolves conversations it declines; the Architect and Reviewer may resolve only Agent threads (on a human thread the Architect replies and leaves it open); only humans merge in M1 and M2 planning may revisit automated merges; "no unresolved conversations" is enforced by GitHub branch protection | ADR 0002 |
+| 31 | Hub and Runner always run on the same machine; Board/GitHub secrets are host-only (gh login or 0600 file read by the Runner only), never in the Hub's database; Hub shows secret status only | ADR 0003 |
+| 32 | Hub has two listeners: UI on the LAN (TLS, login) and Runner API on 127.0.0.1 only; Hub-Runner secret in its own file, separate from the Runner-only token file | ADR 0003 |
+| 33 | Runs restricted via each CLI's permission flags, scrubbed environment, and a per-platform sandbox-strength report in pre-flight; container sandboxing deferred | ADR 0006 |
+
+## Deferred
+
+- Marketing costs in the Hub
+- Webhook notifications for `needs-human`
+- Fully automated merges (to be discussed during M2 planning; M1 is human-merge only)
+- Booting the app or testing preview environments in QA
+- Container or OS sandboxing of Runs
+- Running the Hub as a separate OS user (hardening)
+- A richer SPA frontend for the Hub
+
+## Milestones
+
+### M1: Core loop (proposed)
+GitHub Board only (confirmed), AI platforms Claude and Cursor behind a Platform Adapter interface (Codex and Gemini in M1.5). Agents: PM (Triage and Card Runs), Product Owner, plus Implementation + Reviewer for Go and Python.
+The PM owns cards in To Do: it handles small cards itself, or creates child Tickets for the PO (and, from M2, the Architect). A human always decides when a card is Ready.
+Includes `squad init`, `squad sweep` (lock, pre-flight), Run Ledger, `needs-human`, PR Trail rules, parent/child links and blocked-by, and a minimal Hub (login, Run list, tokens and cost per Run).
+Excluded: Architect, QA, JIRA, Trello, other Stacks, Hub config editing.
+
+### M2: QA, Architect and more Stacks
+QA rounds 1 and 2, Architect (go/no-go gate on review requests and human comments), remaining Stacks, Hub config editing and schedule switch.
+
+### M3: More Boards
+JIRA and Trello Board Adapters with Stage mapping.
+
+## Open questions
+
+- M1 spike (first task): run Claude and Cursor headless; capture output format, token/usage reporting, permission and sandbox flags and how strong they are.
+- Hub API shape (endpoints for config, Run leases, heartbeats, events) and the database schema: to design at the start of M1.
+- Exact GitHub Projects GraphQL scopes and token types that work for Projects v2 writes: verify in the spike.
+- Per-Stack prompt content (Go, Python first) and the PM, PO and Reviewer prompts: write during M1.
+- Config script flow for `squad init`: the five inputs (AI platforms, repos, Agents, schedule, Board tool), pre-flight checks, Project column creation and mapping.
