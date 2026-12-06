@@ -50,9 +50,24 @@ type initUI struct {
 
 func (u *initUI) say(format string, a ...any) { fmt.Fprintf(u.e.Stdout, format+"\n", a...) }
 
+// navHint is shown on every prompt, so quit and back are always visible.
+const navHint = "(back, quit)"
+
 // errQuit means the user typed quit at a question. Nothing has been applied by
 // then, because the wizard changes nothing before its final confirmation.
 var errQuit = errors.New("quit")
+
+// errBack means the user typed back: return to the previous step. Steps are
+// safe to run again because each one suggests the answer already given.
+var errBack = errors.New("back")
+
+func isBack(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "b", "back":
+		return true
+	}
+	return false
+}
 
 // isQuit reports whether an answer asks to stop the wizard.
 func isQuit(s string) bool {
@@ -65,9 +80,9 @@ func isQuit(s string) bool {
 
 func (u *initUI) line(question, def string) (string, error) {
 	if def != "" {
-		fmt.Fprintf(u.e.Stdout, "%s [%s]: ", question, def)
+		fmt.Fprintf(u.e.Stdout, "%s [%s] %s: ", question, def, navHint)
 	} else {
-		fmt.Fprintf(u.e.Stdout, "%s: ", question)
+		fmt.Fprintf(u.e.Stdout, "%s %s: ", question, navHint)
 	}
 	s, err := u.in.ReadString('\n')
 	if err != nil && s == "" {
@@ -76,6 +91,9 @@ func (u *initUI) line(question, def string) (string, error) {
 	s = strings.TrimSpace(s)
 	if isQuit(s) {
 		return "", errQuit
+	}
+	if isBack(s) {
+		return "", errBack
 	}
 	if s == "" {
 		return def, nil
