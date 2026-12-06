@@ -45,6 +45,7 @@ Phase: **design (grilling session)**. No code yet.
 | 33 | Runs restricted via each CLI's permission flags, scrubbed environment, and a per-platform sandbox-strength report in pre-flight; container sandboxing deferred | ADR 0006 |
 | 34 | Runner-facing Hub API and table list agreed; the Hub, not the Runner, decides whether a Run may start | [docs/hub-api.md](docs/hub-api.md) |
 | 35 | `squad init` is idempotent (re-running changes only what differs and never duplicates a job or column), installs the schedule last after every check passes, never deletes without `squad uninstall --purge`, and has a non-interactive mode; no dry-run flag | this file |
+| 36 | M1 Hub pages, all read-only plus login: Needs Human (landing), Activity, Costs, Health, Config with version history; editing, schedule switch and pause move to M2; Ticket, PR and log text is always rendered as escaped plain text | this file |
 
 ## Deferred
 
