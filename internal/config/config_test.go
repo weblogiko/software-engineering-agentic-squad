@@ -158,7 +158,7 @@ func TestLoadRejectsUnknownFieldsAndBadValues(t *testing.T) {
 
 func TestPlatformsAndRiskValidation(t *testing.T) {
 	c := Default()
-	c.Platforms = map[string]PlatformConfig{"claude": {Enabled: true}, "cursor": {Enabled: true, Path: "/opt/cursor/cursor-agent"}}
+	c.Platforms = map[string]PlatformConfig{"claude": {Enabled: true}, "grok": {Enabled: true, Path: "/opt/grok/agent"}}
 	c.Risk.AcknowledgedUnprotected = []string{"acme/api"}
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)

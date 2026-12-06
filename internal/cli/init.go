@@ -32,7 +32,7 @@ type initFlags struct {
 	nonInteractive bool
 	platforms      string
 	claudePath     string
-	cursorPath     string
+	grokPath       string
 	board          string
 	repos          string
 	agents         string
@@ -124,9 +124,9 @@ func runInit(ctx context.Context, e *Env, args []string) error {
 	var f initFlags
 	fs := newFlagSet("init", e)
 	fs.BoolVar(&f.nonInteractive, "non-interactive", false, "never prompt; take every answer from flags and stdin (for scripts)")
-	fs.StringVar(&f.platforms, "platforms", "", "AI platforms to use, comma separated (claude, cursor)")
+	fs.StringVar(&f.platforms, "platforms", "", "AI platforms to use, comma separated (claude, grok)")
 	fs.StringVar(&f.claudePath, "claude-path", "", "absolute path of the claude CLI (default: look it up on PATH)")
-	fs.StringVar(&f.cursorPath, "cursor-path", "", "absolute path of the real Cursor CLI (required for cursor)")
+	fs.StringVar(&f.grokPath, "grok-path", "", "absolute path of the Grok launcher, the agent command")
 	fs.StringVar(&f.board, "board", "", "GitHub Project as owner/number, for example acme/1")
 	fs.StringVar(&f.repos, "repos", "", "monitored repos, comma separated owner/name[:stack]")
 	fs.StringVar(&f.agents, "agents", "", "Agents to enable, comma separated (empty keeps the current list)")
@@ -237,8 +237,8 @@ func isKnownPlatform(n string) bool {
 	return false
 }
 
-// cursorMachine is the OS and home used to find the Cursor CLI.
-func cursorMachine(e *Env) platform.Host {
+// grokMachine is the OS and home used to find the Grok launcher.
+func grokMachine(e *Env) platform.Host {
 	goos := e.GOOS
 	if goos == "" {
 		goos = runtime.GOOS
@@ -247,14 +247,10 @@ func cursorMachine(e *Env) platform.Host {
 	if e.UserHome != nil {
 		home, _ = e.UserHome()
 	}
-	local := ""
-	if e.Getenv != nil {
-		local = e.Getenv("LOCALAPPDATA")
-	}
-	return platform.DetectHost(goos, runtime.GOARCH, home, local, nil)
+	return platform.Host{GOOS: goos, Home: home}
 }
 
-func cursorRun(e *Env) (platform.Exec, []string) {
+func grokRun(e *Env) (platform.Exec, []string) {
 	run := e.Exec
 	if run == nil {
 		run = platform.OSExec(os.TempDir())
@@ -262,14 +258,14 @@ func cursorRun(e *Env) (platform.Exec, []string) {
 	return run, runenv.Scrubbed(e.Getenv, runenv.Options{})
 }
 
-func discoverCursor(ctx context.Context, e *Env) string {
-	run, env := cursorRun(e)
-	return platform.DiscoverCursor(ctx, run, cursorMachine(e), env)
+func discoverGrok(ctx context.Context, e *Env) string {
+	run, env := grokRun(e)
+	return platform.DiscoverGrok(ctx, run, grokMachine(e), env)
 }
 
-func resolveCursorPath(ctx context.Context, e *Env, raw string) (string, error) {
-	run, env := cursorRun(e)
-	return platform.ResolveUserCursorPath(ctx, run, raw, cursorMachine(e), env)
+func resolveGrokPath(ctx context.Context, e *Env, raw string) (string, error) {
+	run, env := grokRun(e)
+	return platform.ResolveUserGrokPath(ctx, run, raw, grokMachine(e), env)
 }
 
 // platformChecks runs the free login checks for one platform, with a scrubbed
@@ -286,8 +282,8 @@ func platformChecks(ctx context.Context, e *Env, name string, pc config.Platform
 	switch name {
 	case "claude":
 		return platform.Claude(ctx, run, lookPath, pc.Path, env)
-	case "cursor":
-		return platform.Cursor(ctx, run, pc.Path, env)
+	case "grok":
+		return platform.Grok(ctx, run, pc.Path, env)
 	}
 	return nil
 }
@@ -354,19 +350,19 @@ func checkFromFlags(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 		pc.Path = f.claudePath
 		h.Platforms["claude"] = pc
 	}
-	if f.cursorPath != "" {
-		resolved, err := resolveCursorPath(ctx, e, f.cursorPath)
+	if f.grokPath != "" {
+		resolved, err := resolveGrokPath(ctx, e, f.grokPath)
 		if err != nil {
-			return usageErr("--cursor-path: %v", err)
+			return usageErr("--grok-path: %v", err)
 		}
-		pc := h.Platforms["cursor"]
+		pc := h.Platforms["grok"]
 		pc.Path = resolved
-		h.Platforms["cursor"] = pc
+		h.Platforms["grok"] = pc
 	}
-	if pc, ok := h.Platforms["cursor"]; ok && pc.Enabled && pc.Path == "" {
-		if found := discoverCursor(ctx, e); found != "" {
+	if pc, ok := h.Platforms["grok"]; ok && pc.Enabled && pc.Path == "" {
+		if found := discoverGrok(ctx, e); found != "" {
 			pc.Path = found
-			h.Platforms["cursor"] = pc
+			h.Platforms["grok"] = pc
 		}
 	}
 	if f.ackUnprotected != "" {
@@ -420,7 +416,7 @@ func checkFromFlags(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 		}
 	}
 	if enabled == 0 {
-		return usageErr("enable at least one AI platform: --platforms claude,cursor")
+		return usageErr("enable at least one AI platform: --platforms claude,grok")
 	}
 
 	if !f.replaceToken && !f.tokenStdin {

@@ -95,51 +95,48 @@ func TestClaudeLoggedInVariants(t *testing.T) {
 	}
 }
 
-func TestCursorPathIsRequiredAndVersionIdentityIsChecked(t *testing.T) {
+func TestGrokPathIsRequiredAndVersionIdentityIsChecked(t *testing.T) {
 	run, calls := fake(nil)
-	if c := Cursor(ctx, run, "", nil); len(c) != 1 || c[0].Status != api.CheckFail || len(*calls) != 0 {
+	if c := Grok(ctx, run, "", nil); len(c) != 1 || c[0].Status != api.CheckFail || len(*calls) != 0 {
 		t.Fatalf("%+v calls %v", c, *calls)
 	}
-	// The agent command on the Grok channel prints this. It is the CLI.
 	run, _ = fake(map[string]result{
 		"--version":            {out: "grok 2.0.13 (c886b8920efa, public 1.0.104) [unified]\n"},
 		"status --format json": {out: `{"isAuthenticated":true}`},
 	})
-	c := Cursor(ctx, run, "/Users/a/.local/bin/agent", nil)
-	if find(c, "cursor: CLI").Status != api.CheckOK || find(c, "cursor: login").Status != api.CheckOK {
+	c := Grok(ctx, run, "/Users/a/.local/bin/agent", nil)
+	if find(c, "grok: CLI").Status != api.CheckOK || find(c, "grok: login").Status != api.CheckOK || find(c, "grok: sandbox strength") == nil {
 		t.Fatalf("%+v", c)
 	}
-	run, _ = fake(map[string]result{"--version": {out: "not-a-cli\n"}})
-	c = Cursor(ctx, run, "/bin/agent", nil)
-	if len(c) != 1 || c[0].Status != api.CheckFail || !strings.Contains(c[0].Detail, "not the Cursor agent CLI") {
-		t.Fatalf("%+v", c)
-	}
-	run, _ = fake(map[string]result{"--version": {out: "2026.12.04-3564be9\n"}, "status --format json": {out: `{"status":"authenticated","isAuthenticated":true}`}})
-	c = Cursor(ctx, run, "/opt/cursor-agent", nil)
-	if find(c, "cursor: CLI").Status != api.CheckOK || find(c, "cursor: login").Status != api.CheckOK || find(c, "cursor: sandbox strength") == nil {
+	run, _ = fake(map[string]result{"--version": {out: "2026.12.04-3564be9\n"}})
+	c = Grok(ctx, run, "/opt/cursor-agent", nil)
+	if len(c) != 1 || c[0].Status != api.CheckFail || !strings.Contains(c[0].Detail, "not the Grok launcher") {
 		t.Fatalf("%+v", c)
 	}
 }
 
-func TestCursorLoggedOutExitsZeroButMustFail(t *testing.T) {
+func TestGrokLoggedOutExitsZeroButMustFail(t *testing.T) {
 	run, _ := fake(map[string]result{
-		"--version":            {out: "2026.12.04-3564be9\n"},
+		"--version":            {out: "grok 2.0.13\n"},
 		"status --format json": {out: `{"status":"unauthenticated","isAuthenticated":false,"message":"Not logged in"}`, exit: 0},
 	})
-	c := Cursor(ctx, run, "/opt/cursor-agent", nil)
-	if l := find(c, "cursor: login"); l == nil || l.Status != api.CheckFail {
+	c := Grok(ctx, run, "/Users/a/.local/bin/agent", nil)
+	if l := find(c, "grok: login"); l == nil || l.Status != api.CheckFail {
 		t.Fatalf("%+v", c)
 	}
-	if find(c, "cursor: sandbox strength") != nil {
+	if find(c, "grok: sandbox strength") != nil {
 		t.Fatal("no strength claim for a platform that cannot log in")
 	}
 }
 
 func TestStrengthIsOnlyClaimedWhereVerified(t *testing.T) {
-	for _, k := range []string{"claude", "cursor"} {
-		if s, _ := Strength(k, "darwin"); s != Strong {
-			t.Errorf("%s on darwin: %s", k, s)
-		}
+	if s, _ := Strength("claude", "darwin"); s != Strong {
+		t.Fatal("claude on darwin")
+	}
+	if s, note := Strength("grok", "darwin"); s != Unknown || !strings.Contains(note, "not verified") {
+		t.Fatalf("grok sandbox is not verified: %s %q", s, note)
+	}
+	for _, k := range []string{"claude", "grok"} {
 		if s, note := Strength(k, "linux"); s != Unknown || !strings.Contains(note, "deferred") {
 			t.Errorf("%s on linux must be unverified, got %s %q", k, s, note)
 		}
@@ -151,7 +148,7 @@ func TestStrengthIsOnlyClaimedWhereVerified(t *testing.T) {
 
 func TestUntrustedOutputIsCleaned(t *testing.T) {
 	run, _ := fake(map[string]result{"--version": {out: "evil\x1b[31m\nversion\n"}})
-	c := Cursor(ctx, run, "/x", nil)
+	c := Grok(ctx, run, "/x", nil)
 	if strings.ContainsAny(c[0].Detail, "\x1b\n") {
 		t.Fatalf("control characters survived: %q", c[0].Detail)
 	}

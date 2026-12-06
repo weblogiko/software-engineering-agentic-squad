@@ -41,7 +41,7 @@ type RiskConfig struct {
 }
 
 // KnownPlatforms are the platforms M1 supports.
-var KnownPlatforms = []string{"claude", "cursor"}
+var KnownPlatforms = []string{"claude", "grok"}
 
 // HubConfig holds the two Hub listeners (decision 32).
 type HubConfig struct {
