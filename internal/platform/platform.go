@@ -113,32 +113,46 @@ func Claude(ctx context.Context, run Exec, lookPath func(string) (string, error)
 
 var cursorVersionRE = regexp.MustCompile(`^\d{4}\.\d{1,2}\.\d{1,2}-[0-9a-f]{5,}$`)
 
-// Cursor checks the Cursor CLI. A path is required: a bare cursor-agent on
-// PATH may be a different tool (it was Grok on the spike machine).
+// grokAgentVersionRE matches the `agent` command when its channel is Grok.
+// That command is the CLI used to talk to Cursor (`agent --version` prints
+// "grok 2.0.13 ..."). The date form above is the same CLI on the Cursor channel.
+var grokAgentVersionRE = regexp.MustCompile(`^grok \d+\.\d+\.\d+`)
+
+func cliVersionLine(out []byte) string {
+	v := strings.TrimSpace(string(out))
+	if i := strings.IndexByte(v, '\n'); i >= 0 {
+		v = v[:i]
+	}
+	return v
+}
+
+func isAgentCLIVersion(v string) bool {
+	return cursorVersionRE.MatchString(v) || grokAgentVersionRE.MatchString(v)
+}
+
+// Cursor checks the `agent` command, the CLI used to talk to Cursor. A path
+// is required so a different program named agent earlier on PATH is not used.
 func Cursor(ctx context.Context, run Exec, path string, env []string) []api.Check {
 	if path == "" {
-		return []api.Check{{Name: "cursor: CLI", Status: api.CheckFail, Detail: "set platforms.cursor.path to the real Cursor CLI; a cursor-agent on PATH can be a different tool"}}
+		return []api.Check{{Name: "cursor: CLI", Status: api.CheckFail, Detail: "set platforms.cursor.path to the agent command"}}
 	}
 	out, code, err := run(ctx, path, []string{"--version"}, env)
 	if err != nil {
 		return []api.Check{{Name: "cursor: CLI", Status: api.CheckFail, Detail: "could not run " + path + ": " + short(err.Error())}}
 	}
-	version := strings.TrimSpace(string(out))
-	if i := strings.IndexByte(version, '\n'); i >= 0 {
-		version = version[:i]
-	}
-	if code != 0 || !cursorVersionRE.MatchString(version) {
+	version := cliVersionLine(out)
+	if code != 0 || !isAgentCLIVersion(version) {
 		return []api.Check{{Name: "cursor: CLI", Status: api.CheckFail,
-			Detail: "this is not the Cursor CLI (its version reads " + clean(version) + "); point platforms.cursor.path at the real binary"}}
+			Detail: "this is not the Cursor agent CLI (its version reads " + clean(version) + "); point platforms.cursor.path at the agent command"}}
 	}
-	checks := []api.Check{{Name: "cursor: CLI", Status: api.CheckOK, Detail: "Cursor CLI " + version}}
+	checks := []api.Check{{Name: "cursor: CLI", Status: api.CheckOK, Detail: "agent " + version}}
 	out, _, err = run(ctx, path, []string{"status", "--format", "json"}, env)
 	var st struct {
 		IsAuthenticated bool `json:"isAuthenticated"`
 	}
-	// `cursor-agent status` exits 0 even when logged out, so read the field.
+	// `agent status` exits 0 even when logged out, so read the field.
 	if err != nil || json.Unmarshal(out, &st) != nil || !st.IsAuthenticated {
-		return append(checks, api.Check{Name: "cursor: login", Status: api.CheckFail, Detail: "not logged in; run: cursor-agent login"})
+		return append(checks, api.Check{Name: "cursor: login", Status: api.CheckFail, Detail: "not logged in; run: agent login"})
 	}
 	checks = append(checks, api.Check{Name: "cursor: login", Status: api.CheckOK, Detail: "logged in"})
 	return append(checks, strengthCheck("cursor", runtime.GOOS))

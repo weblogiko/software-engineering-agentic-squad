@@ -13,18 +13,17 @@ import (
 
 var cursorDirRE = regexp.MustCompile(`^(\d{4})\.(\d{1,2})\.(\d{1,2})-[0-9a-f]{5,}$`)
 
-// Host is the machine whose Cursor CLI install we search. The official
-// installer (cursor.com/install) unpacks each build into its own folder and
-// leaves older builds in place, so a machine often has several versions.
+// Host is the machine whose Cursor agent CLI we search. The command is
+// `agent`. The installer publishes a stable launcher and repoints it on
+// update:
 //
-//   - macOS, Linux and Raspberry Pi OS: ~/.local/share/cursor-agent/versions/<version>/cursor-agent
-//   - Windows: %LOCALAPPDATA%\cursor-agent\versions\<version>\cursor-agent.exe
-//     (or cursor-agent.cmd). Older Windows builds keep only node.exe in that
-//     folder and put the launcher next to versions\, as cursor-agent.cmd.
+//   - macOS, Linux and Raspberry Pi OS: ~/.local/bin/agent
+//   - Windows: %LOCALAPPDATA%\cursor-agent\agent.cmd (or agent.exe)
 //
-// Raspberry Pi uses the Linux layout. The installer picks the arm64 or arm
-// package, but the path does not change. A cursor-agent on PATH is never
-// consulted: that name can be a different tool.
+// Each build is also unpacked under a version folder. That copy is only a
+// fallback: it stays on the build it was when setup ran. Raspberry Pi uses
+// the Linux layout. The installer picks the arm package, but the path of
+// `agent` does not change.
 type Host struct {
 	GOOS         string // darwin, linux, windows
 	GOARCH       string
@@ -65,16 +64,17 @@ func (h Host) OSName() string {
 	}
 }
 
-// CursorInstallHint is the path to tell the user about, with <version> where
-// each unpacked build lives.
+// CursorInstallHint is the path of the agent command to tell the user about.
+// The installer keeps this name current when it updates; the copy inside a
+// version folder is one build and goes stale.
 func (h Host) CursorInstallHint() string {
 	switch {
 	case h.GOOS == "windows":
-		return `%LOCALAPPDATA%\cursor-agent\versions\<version>\cursor-agent.cmd (or cursor-agent.exe)`
+		return `%LOCALAPPDATA%\cursor-agent\agent.cmd`
 	case h.Raspberry:
-		return "~/.local/share/cursor-agent/versions/<version>/cursor-agent (Raspberry Pi uses the Linux install)"
+		return "~/.local/bin/agent (Raspberry Pi uses the Linux install)"
 	default:
-		return "~/.local/share/cursor-agent/versions/<version>/cursor-agent"
+		return "~/.local/bin/agent"
 	}
 }
 
@@ -110,9 +110,18 @@ func osReleasePi(s string) bool {
 	return strings.Contains(s, "raspbian") || strings.Contains(s, "raspberry pi os")
 }
 
-// DiscoverCursor returns the newest installed Cursor CLI whose --version
-// really reads as a Cursor version. It returns "" when nothing qualifies.
+// DiscoverCursor returns the agent command used to talk to Cursor. It prefers
+// the stable launcher the installer publishes (`agent` on macOS and Linux,
+// `agent.cmd` on Windows), which is repointed when the CLI updates. If that
+// launcher is missing, it falls back to the newest version folder whose
+// cursor-agent --version is a Cursor date version. It returns "" when nothing
+// qualifies.
 func DiscoverCursor(ctx context.Context, run Exec, host Host, env []string) string {
+	if p := agentCommand(host); p != "" {
+		if v, ok := commandVersion(ctx, run, p, env); ok && isAgentCLIVersion(v) {
+			return p
+		}
+	}
 	var paths []string
 	for _, root := range cursorVersionRoots(host) {
 		paths = append(paths, withWindowsShim(versionLaunchers(root, host.GOOS), filepath.Dir(root), host.GOOS)...)
@@ -206,8 +215,39 @@ func cursorLauncherNames(goos string) []string {
 	return []string{"cursor-agent"}
 }
 
+func agentCommandNames(goos string) []string {
+	if goos == "windows" {
+		return []string{"agent.exe", "agent.cmd", "agent.ps1"}
+	}
+	return []string{"agent"}
+}
+
+// agentCommand is the stable launcher, not a file inside one version folder.
+func agentCommand(h Host) string {
+	switch h.GOOS {
+	case "windows":
+		base := h.LocalAppData
+		if base == "" {
+			if h.Home == "" {
+				return ""
+			}
+			base = filepath.Join(h.Home, "AppData", "Local")
+		}
+		return firstLauncher(filepath.Join(base, "cursor-agent"), h.GOOS, agentCommandNames(h.GOOS))
+	default:
+		if h.Home == "" {
+			return ""
+		}
+		return firstLauncher(filepath.Join(h.Home, ".local", "bin"), h.GOOS, agentCommandNames(h.GOOS))
+	}
+}
+
 func launcherFile(dir, goos string) string {
-	for _, name := range cursorLauncherNames(goos) {
+	return firstLauncher(dir, goos, cursorLauncherNames(goos))
+}
+
+func firstLauncher(dir, goos string, names []string) string {
+	for _, name := range names {
 		p := filepath.Join(dir, name)
 		st, err := os.Stat(p)
 		if err != nil || st.IsDir() {
@@ -222,6 +262,25 @@ func launcherFile(dir, goos string) string {
 		return p
 	}
 	return ""
+}
+
+func commandVersion(ctx context.Context, run Exec, path string, env []string) (string, bool) {
+	if run == nil || path == "" {
+		return "", false
+	}
+	out, code, err := run(ctx, path, []string{"--version"}, env)
+	if err != nil || code != 0 {
+		return "", false
+	}
+	return cliVersionLine(out), true
+}
+
+func isAgentCommandPath(path string) bool {
+	switch strings.ToLower(filepath.Base(path)) {
+	case "agent", "agent.exe", "agent.cmd", "agent.ps1":
+		return true
+	}
+	return false
 }
 
 type cursorCand struct {
@@ -287,20 +346,24 @@ func withWindowsShim(versioned []string, installRoot, goos string) []string {
 // candidatesIn searches a folder the user pointed at: one version folder, the
 // versions folder, or the install folder that contains versions.
 func candidatesIn(dir, goos string) []string {
+	var paths []string
+	if p := firstLauncher(dir, goos, agentCommandNames(goos)); p != "" && !cursorDirRE.MatchString(filepath.Base(dir)) {
+		paths = append(paths, p)
+	}
 	if p := launcherFile(dir, goos); p != "" && cursorDirRE.MatchString(filepath.Base(dir)) {
-		return []string{p}
+		return append(paths, p)
 	}
 	if vs := versionLaunchers(dir, goos); len(vs) > 0 {
-		return withWindowsShim(vs, filepath.Dir(dir), goos)
+		return append(paths, withWindowsShim(vs, filepath.Dir(dir), goos)...)
 	}
 	vers := filepath.Join(dir, "versions")
 	if vs := versionLaunchers(vers, goos); len(vs) > 0 {
-		return withWindowsShim(vs, dir, goos)
+		return append(paths, withWindowsShim(vs, dir, goos)...)
 	}
 	if p := launcherFile(dir, goos); p != "" {
-		return []string{p}
+		paths = append(paths, p)
 	}
-	return nil
+	return paths
 }
 
 func firstRealCursor(ctx context.Context, run Exec, paths []string, env []string) string {
@@ -321,7 +384,7 @@ func firstRealCursor(ctx context.Context, run Exec, paths []string, env []string
 		if i := strings.IndexByte(v, '\n'); i >= 0 {
 			v = v[:i]
 		}
-		if cursorVersionRE.MatchString(v) {
+		if cursorVersionRE.MatchString(v) || (isAgentCommandPath(p) && isAgentCLIVersion(v)) {
 			return p
 		}
 	}

@@ -224,7 +224,7 @@ func TestWizardAsksForTheCursorPath(t *testing.T) {
 	if code := w.init(answers("cursor", "/opt/cursor/cursor-agent", "acme/1", "", "1", "", "y")); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
 	}
-	if !strings.Contains(w.out.String(), "a `cursor-agent` found on PATH can be a different tool") || len(ran) == 0 || !strings.HasPrefix(ran[0], "/opt/cursor/cursor-agent ") {
+	if !strings.Contains(w.out.String(), "the `agent` command") || len(ran) == 0 || !strings.HasPrefix(ran[0], "/opt/cursor/cursor-agent ") {
 		t.Fatalf("%v\n%s", ran, w.out)
 	}
 	host, _, _ := config.Load(w.paths.ConfigFile)
@@ -289,30 +289,20 @@ func TestAgentPresets(t *testing.T) {
 	}
 }
 
-func TestWizardAcceptsATildePathInsteadOfTheNewestInstall(t *testing.T) {
+func TestWizardAcceptsATildePathWhenNothingIsInstalled(t *testing.T) {
 	w := newInitWorld(t)
-	oldDir := w.userDir + "/.local/share/cursor-agent/versions/2026.9.30-aaaaaaa"
-	newDir := w.userDir + "/.local/share/cursor-agent/versions/2026.12.04-3564be9"
-	if err := os.MkdirAll(oldDir, 0o755); err != nil {
+	dir := w.userDir + "/bin"
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(newDir, 0o755); err != nil {
+	real := dir + "/cursor-agent"
+	if err := os.WriteFile(real, []byte("x"), 0o755); err != nil {
 		t.Fatal(err)
-	}
-	old := oldDir + "/cursor-agent"
-	newest := newDir + "/cursor-agent"
-	for _, p := range []string{old, newest} {
-		if err := os.WriteFile(p, []byte("x"), 0o755); err != nil {
-			t.Fatal(err)
-		}
 	}
 	w.env.Exec = func(_ context.Context, path string, args []string, _ []string) ([]byte, int, error) {
 		switch strings.Join(args, " ") {
 		case "--version":
-			switch path {
-			case old:
-				return []byte("2026.9.30-aaaaaaa\n"), 0, nil
-			case newest:
+			if path == real {
 				return []byte("2026.12.04-3564be9\n"), 0, nil
 			}
 			return []byte("grok 2.0.13\n"), 0, nil
@@ -322,12 +312,11 @@ func TestWizardAcceptsATildePathInsteadOfTheNewestInstall(t *testing.T) {
 		return nil, 127, errors.New("unexpected")
 	}
 	w.asTerminal(initToken)
-	typed := "~/.local/share/cursor-agent/versions/2026.9.30-aaaaaaa/cursor-agent"
-	if code := w.init(answers("cursor", typed, "acme/1", "", "1", "", "y")); code != 0 {
+	if code := w.init(answers("cursor", "~/bin/cursor-agent", "acme/1", "", "1", "", "y")); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
 	}
 	host, _, _ := config.Load(w.paths.ConfigFile)
-	if host.Platforms["cursor"].Path != old {
+	if host.Platforms["cursor"].Path != real {
 		t.Fatalf("typed path was not accepted: %+v", host.Platforms)
 	}
 }
@@ -341,7 +330,7 @@ func TestWizardAcceptsAPathTypedAfterAFailedCheck(t *testing.T) {
 			if path == good {
 				return []byte("2026.12.04-3564be9\n"), 0, nil
 			}
-			return []byte("grok 2.0.13\n"), 0, nil
+			return []byte("not-a-cli\n"), 0, nil
 		case "status --format json":
 			return []byte(`{"isAuthenticated":true}`), 0, nil
 		}
@@ -384,12 +373,16 @@ func TestWizardOffersTheCursorInstallItFindsAsTheDefault(t *testing.T) {
 		return nil, 127, errors.New("unexpected")
 	}
 	w.asTerminal(initToken)
-	// The empty answer to the path question accepts the discovered default.
-	if code := w.init(answers("cursor", "", "acme/1", "", "1", "", "y")); code != 0 {
+	// No path answer: a found install is used without asking.
+	if code := w.init(answers("cursor", "acme/1", "", "1", "", "y")); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
 	}
-	if !strings.Contains(w.out.String(), "Found Cursor's own install at "+real) {
-		t.Fatal(w.out.String())
+	out := w.out.String()
+	if !strings.Contains(out, "Found the agent command at "+real) || !strings.Contains(out, "I'll use that.") {
+		t.Fatal(out)
+	}
+	if strings.Contains(out, "Where is the Cursor agent CLI?") {
+		t.Fatal(out)
 	}
 	host, _, _ := config.Load(w.paths.ConfigFile)
 	if host.Platforms["cursor"].Path != real {
