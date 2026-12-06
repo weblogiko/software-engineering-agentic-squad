@@ -48,6 +48,9 @@ Phase: **design (grilling session)**. No code yet.
 | 36 | M1 Hub pages, all read-only plus login: Needs Human (landing), Activity, Costs, Health, Config with version history; editing and the schedule switch move to M2, but Pause (operator-only, audit-logged, checked at the start of each Sweep, does not stop Runs in flight) is in M1; Ticket, PR and log text is always rendered as escaped plain text | this file |
 | 37 | Prompt evaluation in M1 (`squad eval`, manual, not CI): fixed tasks per Stack on fixture repos with mechanical pass criteria, a generic-prompt baseline to test whether language-specific prompts help, and planted-defect PRs to measure Reviewer catch and false-alarm rates; every new Stack adds an eval set | this file |
 | 38 | M1 is split into M1a (spike and skeleton), M1b (Go implementation loop on Claude) and M1c (PM, PO, Python, Cursor, Costs, evals) | this file |
+| 39 | The Runner performs every GitHub and Board write; sandboxed Agents have no network and never hold a token | ADR 0002 (amendment), `docs/spike/m1a-findings.md` |
+| 40 | Cursor runs under a Runner-owned config directory (allowlist mode, sandbox, `readBoundary: workspace`); Linux and Pi testing deferred | ADR 0006 (amendment) |
+| 41 | `squad init` asks for the GitHub token (classic, `project` scope), verifies scopes and a Projects read, and stores it in a Runner-only `0600` file hidden from every Run | ADR 0002 (amendment) |
 
 ## Deferred
 
