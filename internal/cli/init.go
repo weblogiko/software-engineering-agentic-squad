@@ -50,6 +50,9 @@ type initUI struct {
 
 func (u *initUI) say(format string, a ...any) { fmt.Fprintf(u.e.Stdout, format+"\n", a...) }
 
+// navHint is shown on every prompt, so quit and back are always visible.
+const navHint = "(back, quit)"
+
 // errQuit means the user typed quit at a question. Nothing has been applied by
 // then, because the wizard changes nothing before its final confirmation.
 var errQuit = errors.New("quit")
@@ -77,9 +80,9 @@ func isQuit(s string) bool {
 
 func (u *initUI) line(question, def string) (string, error) {
 	if def != "" {
-		fmt.Fprintf(u.e.Stdout, "%s [%s]: ", question, def)
+		fmt.Fprintf(u.e.Stdout, "%s [%s] %s: ", question, def, navHint)
 	} else {
-		fmt.Fprintf(u.e.Stdout, "%s: ", question)
+		fmt.Fprintf(u.e.Stdout, "%s %s: ", question, navHint)
 	}
 	s, err := u.in.ReadString('\n')
 	if err != nil && s == "" {

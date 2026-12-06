@@ -25,9 +25,7 @@ const wizardSteps = 7
 func (u *initUI) step(n int, title string) {
 	u.say("")
 	u.say("── Step %d of %d: %s ──", n, wizardSteps, title)
-	if n > 1 {
-		u.say("(type back to return to the previous step, or quit to stop)")
-	}
+	u.say("(type back to return to the previous step, or quit to stop)")
 	u.say("")
 }
 
@@ -37,7 +35,7 @@ func (u *initUI) yesNo(question string, def bool) (bool, error) {
 		hint = "[y/N]"
 	}
 	for {
-		fmt.Fprintf(u.e.Stdout, "%s %s: ", question, hint)
+		fmt.Fprintf(u.e.Stdout, "%s %s %s: ", question, hint, navHint)
 		s, err := u.in.ReadString('\n')
 		if err != nil && s == "" {
 			return false, errors.New("no answer (end of input)")
@@ -325,7 +323,7 @@ func wizToken(ctx context.Context, e *Env, u *initUI, f initFlags, st *initState
 	const attempts = 3
 	for i := 1; i <= attempts; i++ {
 		u.say("")
-		raw, err := e.ReadPassword("GitHub token (input is hidden): ")
+		raw, err := e.ReadPassword("GitHub token (input is hidden) "+navHint+": ")
 		if err != nil {
 			return err
 		}

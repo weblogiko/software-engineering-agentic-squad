@@ -414,3 +414,26 @@ func TestWizardBackFromTheConfirmationChangesNothingUntilYes(t *testing.T) {
 		t.Fatalf("interval %d\n%s", host.Schedule.IntervalMinutes, w.out)
 	}
 }
+
+func TestWizardShowsBackAndQuitOnEveryScreenAndPrompt(t *testing.T) {
+	w := newInitWorld(t)
+	prompts := w.asTerminal(initToken)
+	if code := w.init(happy); code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, w.out, w.errb)
+	}
+	out := w.out.String()
+	if n := strings.Count(out, "(type back to return to the previous step, or quit to stop)"); n != wizardSteps {
+		t.Fatalf("%d of %d step screens show the hint", n, wizardSteps)
+	}
+	// Every question the wizard asked ends in the hint.
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "Minutes between checks") || strings.Contains(l, "Apply these changes?") || strings.Contains(l, "Which Project?") {
+			if !strings.Contains(l, "(back, quit): ") {
+				t.Errorf("prompt without the hint: %q", l)
+			}
+		}
+	}
+	if len(*prompts) != 1 || !strings.Contains((*prompts)[0], "(back, quit)") {
+		t.Fatalf("token prompt: %v", *prompts)
+	}
+}
