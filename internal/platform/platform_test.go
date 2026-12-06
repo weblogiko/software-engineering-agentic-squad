@@ -100,10 +100,18 @@ func TestCursorPathIsRequiredAndVersionIdentityIsChecked(t *testing.T) {
 	if c := Cursor(ctx, run, "", nil); len(c) != 1 || c[0].Status != api.CheckFail || len(*calls) != 0 {
 		t.Fatalf("%+v calls %v", c, *calls)
 	}
-	// What a Grok binary behind the cursor-agent name prints.
-	run, _ = fake(map[string]result{"--version": {out: "grok 2.0.13 (c886b8920efa, public 1.0.104) [unified]\n"}})
-	c := Cursor(ctx, run, "/bin/cursor-agent", nil)
-	if len(c) != 1 || c[0].Status != api.CheckFail || !strings.Contains(c[0].Detail, "not the Cursor CLI") {
+	// The agent command on the Grok channel prints this. It is the CLI.
+	run, _ = fake(map[string]result{
+		"--version":            {out: "grok 2.0.13 (c886b8920efa, public 1.0.104) [unified]\n"},
+		"status --format json": {out: `{"isAuthenticated":true}`},
+	})
+	c := Cursor(ctx, run, "/Users/a/.local/bin/agent", nil)
+	if find(c, "cursor: CLI").Status != api.CheckOK || find(c, "cursor: login").Status != api.CheckOK {
+		t.Fatalf("%+v", c)
+	}
+	run, _ = fake(map[string]result{"--version": {out: "not-a-cli\n"}})
+	c = Cursor(ctx, run, "/bin/agent", nil)
+	if len(c) != 1 || c[0].Status != api.CheckFail || !strings.Contains(c[0].Detail, "not the Cursor agent CLI") {
 		t.Fatalf("%+v", c)
 	}
 	run, _ = fake(map[string]result{"--version": {out: "2026.12.04-3564be9\n"}, "status --format json": {out: `{"status":"authenticated","isAuthenticated":true}`}})

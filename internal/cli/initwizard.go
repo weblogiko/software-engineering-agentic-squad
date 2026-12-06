@@ -130,9 +130,8 @@ func wizPlatforms(ctx context.Context, e *Env, u *initUI, f initFlags, st *initS
 	u.say("installed and logged in on this machine. Supported: %s.", strings.Join(config.KnownPlatforms, " and "))
 	u.say("")
 	u.say("  claude  Claude Code. Log in first with:  claude auth login")
-	u.say("  cursor  Cursor's agent CLI. Needs the full path of the real binary,")
-	u.say("          because a `cursor-agent` found on PATH can be a different tool.")
-	u.say("          I'll look in the %s install folder first, across the versions there.", machine.OSName())
+	u.say("  cursor  Cursor's agent CLI, the `agent` command. I'll look where %s", machine.OSName())
+	u.say("          installs it and use that. I ask for a path only if it is not there.")
 	u.say("")
 	u.say("List the ones you want to use, separated by commas. I'll check each one is")
 	u.say("installed and logged in; this costs nothing.")
@@ -219,7 +218,7 @@ func wizOnePlatform(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 	var machine platform.Host
 	var run platform.Exec
 	var env []string
-	ask := name == "cursor" && pc.Path == ""
+	ask := false
 	if name == "cursor" {
 		machine = cursorMachine(e)
 		run, env = cursorRun(e)
@@ -229,19 +228,21 @@ func wizOnePlatform(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 			}
 		} else if found := platform.DiscoverCursor(ctx, run, machine, env); found != "" {
 			u.say("")
-			u.say("Found Cursor's own install at %s.", found)
+			u.say("Found the agent command at %s.", found)
+			u.say("I'll use that.")
 			pc.Path = found
+		} else {
+			ask = true
 		}
 	}
 	askPath := func() error {
 		u.say("")
-		u.say("Where is the real Cursor CLI? Give its full path, or the folder of a version.")
+		u.say("Where is the Cursor agent CLI? Give the full path of the `agent` command.")
 		u.say("On %s, Cursor installs it at", machine.OSName())
 		u.say("  %s", machine.CursorInstallHint())
-		u.say("Don't trust `cursor-agent` on PATH: another tool (such as Grok) can take that name.")
-		u.say("Check a path by running `<path> --version`: it should print a date version such as 2026.12.04-abc1234.")
+		u.say("Check it with `<path> --version`.")
 		for {
-			p, err := u.line("Full path of the Cursor CLI", pc.Path)
+			p, err := u.line("Full path of the agent command", pc.Path)
 			if err != nil {
 				return err
 			}

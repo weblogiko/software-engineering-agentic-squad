@@ -71,6 +71,35 @@ func TestDiscoverCursorFindsNothing(t *testing.T) {
 	}
 }
 
+func TestDiscoverCursorPrefersTheAgentCommand(t *testing.T) {
+	home := t.TempDir()
+	versioned := installFake(t, home, "2026.12.04-3564be9")
+	agent := installNamed(t, filepath.Join(home, ".local", "bin"), "agent", 0o755)
+	grok := "grok 2.0.13 (c886b8920efa, public 1.0.104) [unified]"
+	run := versionExec(map[string]string{versioned: "2026.12.04-3564be9", agent: grok})
+	if got := DiscoverCursor(context.Background(), run, unixHost(home), nil); got != agent {
+		t.Fatalf("got %q want the agent command %q", got, agent)
+	}
+
+	// A broken agent launcher falls back to the versioned cursor-agent.
+	run = versionExec(map[string]string{versioned: "2026.12.04-3564be9", agent: "not-a-cli"})
+	if got := DiscoverCursor(context.Background(), run, unixHost(home), nil); got != versioned {
+		t.Fatalf("fallback got %q want %q", got, versioned)
+	}
+}
+
+func TestDiscoverCursorWindowsPrefersAgentCmd(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, "AppData", "Local", "cursor-agent")
+	versioned := installNamed(t, filepath.Join(root, "versions", "2026.12.04-3564be9"), "cursor-agent.exe", 0o644)
+	agent := installNamed(t, root, "agent.cmd", 0o644)
+	run := versionExec(map[string]string{versioned: "2026.12.04-3564be9", agent: "grok 2.0.13"})
+	h := Host{GOOS: "windows", GOARCH: "amd64", Home: home}
+	if got := DiscoverCursor(context.Background(), run, h, nil); got != agent {
+		t.Fatalf("got %q want %q", got, agent)
+	}
+}
+
 func TestDiscoverCursorSameFolderOnMacLinuxAndPi(t *testing.T) {
 	home := t.TempDir()
 	want := installFake(t, home, "2026.12.04-3564be9")
