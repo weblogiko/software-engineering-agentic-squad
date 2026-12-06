@@ -140,5 +140,3 @@ func parseFlags(fs *flag.FlagSet, args []string) error {
 
 func runInit(_ context.Context, _ *Env, _ []string) error  { return ErrNotImplemented }
 func runSweep(_ context.Context, _ *Env, _ []string) error { return ErrNotImplemented }
-func runHub(_ context.Context, _ *Env, _ []string) error   { return ErrNotImplemented }
-func runUser(_ context.Context, _ *Env, _ []string) error  { return ErrNotImplemented }
