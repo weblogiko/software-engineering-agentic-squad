@@ -44,6 +44,7 @@ Phase: **design (grilling session)**. No code yet.
 | 32 | Hub has two listeners: UI on the LAN (TLS, login) and Runner API on 127.0.0.1 only; Hub-Runner secret in its own file, separate from the Runner-only token file | ADR 0003 |
 | 33 | Runs restricted via each CLI's permission flags, scrubbed environment, and a per-platform sandbox-strength report in pre-flight; container sandboxing deferred | ADR 0006 |
 | 34 | Runner-facing Hub API and table list agreed; the Hub, not the Runner, decides whether a Run may start | [docs/hub-api.md](docs/hub-api.md) |
+| 35 | `squad init` is idempotent (re-running changes only what differs and never duplicates a job or column), installs the schedule last after every check passes, never deletes without `squad uninstall --purge`, and has a non-interactive mode; no dry-run flag | this file |
 
 ## Deferred
 
