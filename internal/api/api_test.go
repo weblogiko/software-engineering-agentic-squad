@@ -101,3 +101,35 @@ func TestRequestValidation(t *testing.T) {
 		t.Error("good check refused")
 	}
 }
+
+func TestBoardRefValidation(t *testing.T) {
+	cols := map[string]string{}
+	for _, s := range MandatoryStages {
+		cols[s] = s
+	}
+	mk := func(mod func(*BoardRef)) ConfigBody {
+		c := DefaultConfig()
+		b := BoardRef{Kind: BoardKindGitHubProjects, Owner: "acme", Project: 1, Columns: map[string]string{}}
+		for k, v := range cols {
+			b.Columns[k] = v
+		}
+		mod(&b)
+		c.Board = &b
+		return c
+	}
+	if err := mk(func(*BoardRef) {}).Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, mod := range map[string]func(*BoardRef){
+		"kind":          func(b *BoardRef) { b.Kind = "jira" },
+		"owner":         func(b *BoardRef) { b.Owner = "bad owner!" },
+		"project":       func(b *BoardRef) { b.Project = 0 },
+		"unknown stage": func(b *BoardRef) { b.Columns["Icebox"] = "Icebox" },
+		"missing stage": func(b *BoardRef) { delete(b.Columns, "Ready") },
+		"empty column":  func(b *BoardRef) { b.Columns["Ready"] = "" },
+	} {
+		if err := mk(mod).Validate(); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+}

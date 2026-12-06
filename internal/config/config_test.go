@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -109,7 +110,7 @@ func TestDefaultsAndValidate(t *testing.T) {
 func TestLoadSave(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "sub", "config.json")
 	cfg, exists, err := Load(p)
-	if err != nil || exists || cfg != Default() {
+	if err != nil || exists || !reflect.DeepEqual(cfg, Default()) {
 		t.Fatalf("missing file: %v %v %v", cfg, exists, err)
 	}
 	cfg.Schedule.IntervalMinutes = 10
@@ -152,5 +153,29 @@ func TestLoadRejectsUnknownFieldsAndBadValues(t *testing.T) {
 	cfg, _, err := Load(p)
 	if err != nil || cfg.Hub.RunnerListen != "127.0.0.1:8444" || cfg.Schedule.IntervalMinutes != 5 {
 		t.Fatalf("partial: %v %v", cfg, err)
+	}
+}
+
+func TestPlatformsAndRiskValidation(t *testing.T) {
+	c := Default()
+	c.Platforms = map[string]PlatformConfig{"claude": {Enabled: true}, "cursor": {Enabled: true, Path: "/opt/cursor/cursor-agent"}}
+	c.Risk.AcknowledgedUnprotected = []string{"acme/api"}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !c.IsAcknowledged("ACME/api") || c.IsAcknowledged("acme/other") {
+		t.Fatal("IsAcknowledged must match case-insensitively and only the listed repos")
+	}
+	for name, mut := range map[string]func(*Config){
+		"unknown platform": func(c *Config) { c.Platforms["gemini"] = PlatformConfig{} },
+		"relative path":    func(c *Config) { c.Platforms["claude"] = PlatformConfig{Path: "bin/claude"} },
+		"bad repo":         func(c *Config) { c.Risk.AcknowledgedUnprotected = []string{"nope"} },
+	} {
+		cc := Default()
+		cc.Platforms = map[string]PlatformConfig{}
+		mut(&cc)
+		if cc.Validate() == nil {
+			t.Errorf("%s: want error", name)
+		}
 	}
 }

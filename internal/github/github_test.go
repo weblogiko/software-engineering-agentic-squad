@@ -1,0 +1,296 @@
+package github_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/github"
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/github/githubtest"
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/secrets"
+)
+
+const tok = "ghp_fake_token_for_tests_only"
+
+func setup(t *testing.T) (*githubtest.Fake, *github.Client) {
+	t.Helper()
+	f := githubtest.New(tok)
+	t.Cleanup(f.Close)
+	return f, github.New(secrets.New(tok), f.URL(), nil)
+}
+
+var ctx = context.Background()
+
+func TestViewerReadsScopes(t *testing.T) {
+	f, c := setup(t)
+	v, err := c.Viewer(ctx)
+	if err != nil || v.Login != "squad-bot" || !v.HasScopeHeader || !v.HasScope("project") || !v.HasScope("repo") || v.HasScope("admin:org") {
+		t.Fatalf("%+v %v", v, err)
+	}
+	f.Lock()
+	f.Scopes = nil // a fine-grained token sends no scope header
+	f.Unlock()
+	v, err = c.Viewer(ctx)
+	if err != nil || v.HasScopeHeader || len(v.Scopes) != 0 {
+		t.Fatalf("fine-grained: %+v %v", v, err)
+	}
+}
+
+func TestBadTokenIsRejectedWithoutLeakingIt(t *testing.T) {
+	f := githubtest.New(tok)
+	defer f.Close()
+	bad := github.New(secrets.New("ghp_wrong_token_value"), f.URL(), nil)
+	_, err := bad.Viewer(ctx)
+	if !errors.Is(err, github.ErrUnauthorized) {
+		t.Fatalf("got %v", err)
+	}
+	if strings.Contains(err.Error(), "ghp_wrong_token_value") {
+		t.Fatal("token in error")
+	}
+}
+
+func TestTokenNeverAppearsInErrorsEvenIfGitHubEchoesIt(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(500)
+		fmt.Fprintf(w, `{"message":"boom for %s"}`, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	}))
+	defer srv.Close()
+	c := github.New(secrets.New(tok), srv.URL, nil)
+	_, err := c.Viewer(ctx)
+	if err == nil || strings.Contains(err.Error(), tok) {
+		t.Fatalf("token leaked: %v", err)
+	}
+	_, err = c.Repo(ctx, "a/b")
+	if err == nil || strings.Contains(err.Error(), tok) {
+		t.Fatalf("token leaked: %v", err)
+	}
+	// A transport error also must not contain it.
+	dead := github.New(secrets.New(tok), "http://127.0.0.1:1", nil)
+	if _, err := dead.Viewer(ctx); err == nil || strings.Contains(err.Error(), tok) {
+		t.Fatalf("transport error: %v", err)
+	}
+}
+
+func TestRedirectsAreNeverFollowed(t *testing.T) {
+	var hits atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/steal", http.StatusFound)
+	}))
+	defer srv.Close()
+	c := github.New(secrets.New(tok), srv.URL, nil)
+	if _, err := c.Viewer(ctx); err == nil {
+		t.Fatal("a redirect must be an error")
+	}
+	if hits.Load() != 0 {
+		t.Fatal("the client followed a redirect carrying the token")
+	}
+}
+
+func TestOnlyTheTokenIsEverSent(t *testing.T) {
+	f, c := setup(t)
+	f.AddProject("acme", 1)
+	f.AddRepo("acme/api", githubtest.Protection{Mode: "classic", Conversation: true})
+	_, _ = c.Viewer(ctx)
+	_, _ = c.FindProject(ctx, "acme", 1)
+	_, _ = c.Repo(ctx, "acme/api")
+	if len(f.AuthSeen) != 1 || !f.AuthSeen["Bearer "+tok] {
+		t.Fatalf("unexpected credentials seen: %v", f.AuthSeen)
+	}
+}
+
+func TestFindProjectAndScopes(t *testing.T) {
+	f, c := setup(t)
+	f.AddProject("acme", 7)
+	p, err := c.FindProject(ctx, "acme", 7)
+	if err != nil || p.Number != 7 || p.Owner != "acme" || p.StatusFieldID == "" || len(p.Columns) != 3 || p.Columns[0].Name != "Todo" {
+		t.Fatalf("%+v %v", p, err)
+	}
+	if _, err := c.FindProject(ctx, "acme", 8); !errors.Is(err, github.ErrNotFound) {
+		t.Fatalf("missing number: %v", err)
+	}
+	if _, err := c.FindProject(ctx, "nobody", 1); !errors.Is(err, github.ErrNotFound) {
+		t.Fatalf("missing owner: %v", err)
+	}
+	f.Lock()
+	narrow := "repo, read:org"
+	f.Scopes = &narrow
+	f.Unlock()
+	if _, err := c.FindProject(ctx, "acme", 7); !errors.Is(err, github.ErrInsufficientScope) {
+		t.Fatalf("a token without the project scope must give ErrInsufficientScope, got %v", err)
+	}
+}
+
+func TestProjectWithoutStatusField(t *testing.T) {
+	f, c := setup(t)
+	p := f.AddProject("acme", 1)
+	p.NoStatus = true
+	got, err := c.FindProject(ctx, "acme", 1)
+	if err != nil || got.StatusFieldID != "" || len(got.Columns) != 0 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := c.AddColumns(ctx, got, []string{"Ready"}); err == nil {
+		t.Fatal("must refuse without a Status field")
+	}
+}
+
+func TestListItemsPaginatesAndTruncates(t *testing.T) {
+	f, c := setup(t)
+	p := f.AddProject("acme", 1)
+	for i := 1; i <= 250; i++ {
+		col := "Todo"
+		if i%2 == 0 {
+			col = "Done"
+		}
+		f.AddCard(p, githubtest.Card{Type: "ISSUE", Repo: "acme/api", Number: i, Title: fmt.Sprintf("issue %d", i), State: "OPEN"}, col)
+	}
+	f.AddCard(p, githubtest.Card{Type: "DRAFT_ISSUE", Title: "draft"}, "")
+	proj, _ := c.FindProject(ctx, "acme", 1)
+
+	items, more, err := c.ListItems(ctx, proj.ID, 1000)
+	if err != nil || more || len(items) != 251 {
+		t.Fatalf("all: %d more=%v %v", len(items), more, err)
+	}
+	if items[0].Repo != "acme/api" || items[0].Number != 1 || items[0].Status != "Todo" || items[1].Status != "Done" {
+		t.Fatalf("item mapping: %+v %+v", items[0], items[1])
+	}
+	last := items[250]
+	if last.Type != "DRAFT_ISSUE" || last.Status != "" || last.Repo != "" || last.Title != "draft" {
+		t.Fatalf("draft: %+v", last)
+	}
+	items, more, err = c.ListItems(ctx, proj.ID, 120)
+	if err != nil || !more || len(items) != 120 {
+		t.Fatalf("truncated: %d more=%v %v", len(items), more, err)
+	}
+}
+
+func TestResolveColumns(t *testing.T) {
+	have := []github.StatusOption{{Name: "Todo"}, {Name: "In Progress"}, {Name: "done"}, {Name: "Extra column"}}
+	stages := []string{"To Do", "Ready", "In Progress", "Done", "Needs Human"}
+	m, missing := github.ResolveColumns(stages, have)
+	wantMap := map[string]string{"To Do": "Todo", "In Progress": "In Progress", "Done": "done"}
+	if !reflect.DeepEqual(m, wantMap) || !reflect.DeepEqual(missing, []string{"Ready", "Needs Human"}) {
+		t.Fatalf("map %v missing %v", m, missing)
+	}
+	// An exact "To Do" wins over the alias.
+	m, _ = github.ResolveColumns([]string{"To Do"}, []github.StatusOption{{Name: "Todo"}, {Name: "To Do"}})
+	if m["To Do"] != "To Do" {
+		t.Fatalf("exact match must win: %v", m)
+	}
+}
+
+func TestAddColumnsKeepsIDsAndCardStatus(t *testing.T) {
+	f, c := setup(t)
+	p := f.AddProject("acme", 1)
+	f.AddCard(p, githubtest.Card{Type: "ISSUE", Repo: "acme/api", Number: 1, Title: "t", State: "OPEN"}, "In Progress")
+	f.AddCard(p, githubtest.Card{Type: "ISSUE", Repo: "acme/api", Number: 2, Title: "t", State: "OPEN"}, "Done")
+	before, _ := c.FindProject(ctx, "acme", 1)
+	ids := map[string]string{}
+	for _, o := range before.Columns {
+		ids[o.Name] = o.ID
+	}
+
+	got, err := c.AddColumns(ctx, before, []string{"Ready", "Needs Human", "Done"}) // Done already exists
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 5 {
+		t.Fatalf("want 5 columns, got %v", got)
+	}
+	for _, o := range got {
+		if want, ok := ids[o.Name]; ok && o.ID != want {
+			t.Fatalf("column %q changed id", o.Name)
+		}
+	}
+	items, _, _ := c.ListItems(ctx, before.ID, 10)
+	if items[0].Status != "In Progress" || items[1].Status != "Done" {
+		t.Fatalf("cards lost their Status: %+v", items)
+	}
+	// Idempotent: nothing to add changes nothing.
+	after, _ := c.FindProject(ctx, "acme", 1)
+	again, err := c.AddColumns(ctx, after, []string{"Ready"})
+	if err != nil || len(again) != 5 {
+		t.Fatalf("second run: %v %v", again, err)
+	}
+}
+
+func TestAddColumnsDetectsTheWipeHazard(t *testing.T) {
+	f, c := setup(t)
+	p := f.AddProject("acme", 1)
+	f.AddCard(p, githubtest.Card{Type: "ISSUE", Repo: "acme/api", Number: 1, Title: "t", State: "OPEN"}, "In Progress")
+	stale, _ := c.FindProject(ctx, "acme", 1)
+	// Simulate stale ids (someone re-created the columns meanwhile): the server
+	// would regenerate ids, which the client must report loudly.
+	stale.Columns[1].ID = "opt-stale"
+	_, err := c.AddColumns(ctx, stale, []string{"Ready"})
+	if !errors.Is(err, github.ErrColumnIDsChanged) {
+		t.Fatalf("want ErrColumnIDsChanged, got %v", err)
+	}
+	// And a column without an id is refused before anything is sent.
+	f2, c2 := setup(t)
+	f2.AddProject("acme", 1)
+	proj, _ := c2.FindProject(ctx, "acme", 1)
+	proj.Columns[0].ID = ""
+	before := f2.RequestCount()
+	if _, err := c2.AddColumns(ctx, proj, []string{"Ready"}); err == nil {
+		t.Fatal("must refuse")
+	}
+	if f2.RequestCount() != before {
+		t.Fatal("a request was sent despite the missing id")
+	}
+}
+
+func TestRepoAndBranchProtection(t *testing.T) {
+	f, c := setup(t)
+	f.AddRepo("acme/classic", githubtest.Protection{Mode: "classic", Conversation: true})
+	f.AddRepo("acme/noconv", githubtest.Protection{Mode: "classic", Conversation: false})
+	f.AddRepo("acme/ruleset", githubtest.Protection{Mode: "ruleset", Conversation: true})
+	f.AddRepo("acme/open", githubtest.Protection{Mode: "none"})
+	f.AddRepo("acme/free", githubtest.Protection{Mode: "forbidden"})
+
+	r, err := c.Repo(ctx, "acme/classic")
+	if err != nil || r.DefaultBranch != "main" || !r.CanPush || !r.Private {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if _, err := c.Repo(ctx, "acme/missing"); !errors.Is(err, github.ErrNotFound) {
+		t.Fatalf("missing repo: %v", err)
+	}
+	for repo, want := range map[string]github.Protection{
+		"acme/classic": {State: github.Protected, ConversationResolution: true},
+		"acme/noconv":  {State: github.Protected, ConversationResolution: false},
+		"acme/ruleset": {State: github.Protected, ConversationResolution: true},
+		"acme/open":    {State: github.Unprotected},
+		"acme/free":    {State: github.Unverifiable},
+	} {
+		got, err := c.BranchProtection(ctx, repo, "main")
+		if err != nil || got.State != want.State || got.ConversationResolution != want.ConversationResolution {
+			t.Errorf("%s: %+v %v, want %+v", repo, got, err, want)
+		}
+	}
+}
+
+func TestOpenPRs(t *testing.T) {
+	f, c := setup(t)
+	r := f.AddRepo("acme/api", githubtest.Protection{Mode: "none"})
+	r.PRs = []githubtest.PR{{Number: 5, Title: "Fix <b>x</b>", Author: "dev1"}, {Number: 4, Title: "draft", Author: "dev2", Draft: true}}
+	prs, more, err := c.OpenPRs(ctx, "acme/api")
+	if err != nil || more || len(prs) != 2 || prs[0].Number != 5 || prs[0].Author != "dev1" || !prs[1].Draft {
+		t.Fatalf("%+v %v %v", prs, more, err)
+	}
+	if prs[0].Title != "Fix <b>x</b>" {
+		t.Fatal("titles must come back verbatim (escaping is the renderer's job)")
+	}
+	if _, _, err := c.OpenPRs(ctx, "acme/missing"); !errors.Is(err, github.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+	if _, _, err := c.OpenPRs(ctx, "badname"); err == nil {
+		t.Fatal("bad name")
+	}
+}

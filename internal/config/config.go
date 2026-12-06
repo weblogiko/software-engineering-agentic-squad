@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 )
 
 // Config is the host-only settings file. Operator-editable settings (agents,
@@ -14,7 +16,32 @@ import (
 type Config struct {
 	Hub      HubConfig      `json:"hub"`
 	Schedule ScheduleConfig `json:"schedule"`
+	// Platforms are the AI platforms the Runner may use. Executable paths are
+	// host-only because the Runner executes them (ADR 0003).
+	Platforms map[string]PlatformConfig `json:"platforms"`
+	// Risk holds acknowledgements that weaken a safety control, so they can
+	// only be given on the host, never from the Hub (ADR 0002).
+	Risk RiskConfig `json:"risk"`
 }
+
+// PlatformConfig configures one AI platform.
+type PlatformConfig struct {
+	Enabled bool `json:"enabled"`
+	// Path is the absolute path of the CLI. Empty means look it up on PATH,
+	// which is only allowed for platforms where the name is reliable.
+	Path string `json:"path"`
+}
+
+// RiskConfig lists host-side acknowledgements.
+type RiskConfig struct {
+	// AcknowledgedUnprotected lists repos (owner/name) whose default-branch
+	// protection cannot be verified (for example a free private repo) but
+	// that the user accepts anyway.
+	AcknowledgedUnprotected []string `json:"acknowledged_unprotected"`
+}
+
+// KnownPlatforms are the platforms M1 supports.
+var KnownPlatforms = []string{"claude", "cursor"}
 
 // HubConfig holds the two Hub listeners (decision 32).
 type HubConfig struct {
@@ -30,14 +57,27 @@ type ScheduleConfig struct {
 	IntervalMinutes int `json:"interval_minutes"`
 }
 
+var repoRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$`)
+
+// IsAcknowledged reports whether the repo's missing protection was accepted.
+func (c Config) IsAcknowledged(repo string) bool {
+	for _, r := range c.Risk.AcknowledgedUnprotected {
+		if strings.EqualFold(r, repo) {
+			return true
+		}
+	}
+	return false
+}
+
 // MinIntervalMinutes is the schedule floor (decision 28).
 const MinIntervalMinutes = 2
 
 // Default returns the default configuration (decision 28: 30 minutes).
 func Default() Config {
 	return Config{
-		Hub:      HubConfig{UIListen: AutoUIListen, RunnerListen: "127.0.0.1:8444"},
-		Schedule: ScheduleConfig{IntervalMinutes: 30},
+		Hub:       HubConfig{UIListen: AutoUIListen, RunnerListen: "127.0.0.1:8444"},
+		Schedule:  ScheduleConfig{IntervalMinutes: 30},
+		Platforms: map[string]PlatformConfig{},
 	}
 }
 
@@ -53,6 +93,23 @@ func (c Config) Validate() error {
 	}
 	if c.Hub.UIListen == c.Hub.RunnerListen {
 		return errors.New("config: ui_listen and runner_listen must differ")
+	}
+	for name, p := range c.Platforms {
+		known := false
+		for _, k := range KnownPlatforms {
+			known = known || k == name
+		}
+		if !known {
+			return fmt.Errorf("platforms: unknown platform %q (known: %v)", name, KnownPlatforms)
+		}
+		if p.Path != "" && !filepath.IsAbs(p.Path) {
+			return fmt.Errorf("platforms.%s.path must be absolute", name)
+		}
+	}
+	for _, r := range c.Risk.AcknowledgedUnprotected {
+		if !repoRE.MatchString(r) {
+			return fmt.Errorf("risk.acknowledged_unprotected: bad repo name %q", r)
+		}
 	}
 	if c.Schedule.IntervalMinutes < MinIntervalMinutes {
 		return fmt.Errorf("schedule.interval_minutes %d is below the floor of %d", c.Schedule.IntervalMinutes, MinIntervalMinutes)

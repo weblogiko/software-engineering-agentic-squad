@@ -33,7 +33,10 @@ type Paths struct {
 
 	RunDir   string
 	LockFile string
-	LogsDir  string
+	// ConfigCache holds the last configuration the Runner validated, used if
+	// the Hub later serves an invalid one (docs/hub-api.md).
+	ConfigCache string
+	LogsDir     string
 }
 
 // PathsAt builds the layout below root.
@@ -55,6 +58,7 @@ func PathsAt(root string) Paths {
 		TLSKey:              filepath.Join(tls, "hub.key"),
 		RunDir:              run,
 		LockFile:            filepath.Join(run, "sweep.lock"),
+		ConfigCache:         filepath.Join(run, "config-cache.json"),
 		LogsDir:             filepath.Join(root, "logs"),
 	}
 }

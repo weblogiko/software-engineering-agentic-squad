@@ -10,8 +10,10 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/config"
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/platform"
 )
 
 // Version is set at build time with -ldflags "-X .../internal/cli.Version=...".
@@ -29,6 +31,19 @@ type Env struct {
 	IsTerminal func() bool
 	// ReadPassword reads a line from the terminal without echo.
 	ReadPassword func(prompt string) (string, error)
+
+	// Overrides for tests; nil or empty means the real thing.
+	GitHubBase string
+	Now        func() time.Time
+	LookPath   func(string) (string, error)
+	Exec       platform.Exec
+}
+
+func (e *Env) now() time.Time {
+	if e.Now != nil {
+		return e.Now()
+	}
+	return time.Now()
 }
 
 // Paths resolves the squad home layout for this environment.
@@ -138,5 +153,4 @@ func parseFlags(fs *flag.FlagSet, args []string) error {
 
 // Stubs, replaced by the commits that implement them.
 
-func runInit(_ context.Context, _ *Env, _ []string) error  { return ErrNotImplemented }
-func runSweep(_ context.Context, _ *Env, _ []string) error { return ErrNotImplemented }
+func runInit(_ context.Context, _ *Env, _ []string) error { return ErrNotImplemented }

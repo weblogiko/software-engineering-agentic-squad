@@ -65,6 +65,59 @@ type ConfigBody struct {
 	// EnabledAgents lists the Agents allowed to run. Empty means none.
 	EnabledAgents []string  `json:"enabled_agents"`
 	Repos         []RepoRef `json:"repos"`
+	// Board is where Tickets live. Nil until `squad init` has set it up.
+	Board *BoardRef `json:"board,omitempty"`
+}
+
+// Stages are the fixed pipeline steps (CONTEXT.md). Only their mapping onto a
+// Board's real columns is configurable.
+var (
+	// MandatoryStages must exist as columns (decisions 23 and 24).
+	MandatoryStages = []string{"To Do", "Refining", "Ready", "In Progress", "In Review", "Needs Human", "Done"}
+	// OptionalStages are used when their column exists.
+	OptionalStages = []string{"Planned", "In QA"}
+)
+
+// BoardRef points at a GitHub Project (v2) and maps Stages to its Status columns.
+type BoardRef struct {
+	Kind    string `json:"kind"` // "github-projects"
+	Owner   string `json:"owner"`
+	Project int    `json:"project"`
+	// Columns maps a Stage to the Status column name that stands for it.
+	Columns map[string]string `json:"columns"`
+}
+
+// BoardKindGitHubProjects is the only Board kind in M1.
+const BoardKindGitHubProjects = "github-projects"
+
+func (b BoardRef) validate() error {
+	if b.Kind != BoardKindGitHubProjects {
+		return fmt.Errorf("board.kind %q is not supported (only %s)", b.Kind, BoardKindGitHubProjects)
+	}
+	if !ownerRE.MatchString(b.Owner) {
+		return fmt.Errorf("board.owner %q is not a valid GitHub login", b.Owner)
+	}
+	if b.Project < 1 {
+		return errors.New("board.project must be a Project number of 1 or more")
+	}
+	known := map[string]bool{}
+	for _, st := range append(append([]string{}, MandatoryStages...), OptionalStages...) {
+		known[st] = true
+	}
+	for st, col := range b.Columns {
+		if !known[st] {
+			return fmt.Errorf("board.columns: %q is not a Stage", st)
+		}
+		if col == "" || len(col) > 100 {
+			return fmt.Errorf("board.columns: bad column name for %q", st)
+		}
+	}
+	for _, st := range MandatoryStages {
+		if b.Columns[st] == "" {
+			return fmt.Errorf("board.columns: no column mapped for the mandatory Stage %q", st)
+		}
+	}
+	return nil
 }
 
 // RepoRef is a monitored repo as configured.
@@ -80,6 +133,7 @@ func DefaultConfig() ConfigBody {
 }
 
 var (
+	ownerRE     = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
 	repoNameRE  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$`)
 	agentNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 )
@@ -102,6 +156,11 @@ func (c ConfigBody) Validate() error {
 			return fmt.Errorf("enabled_agents: bad agent name %q", a)
 		}
 		seen[a] = true
+	}
+	if c.Board != nil {
+		if err := c.Board.validate(); err != nil {
+			return err
+		}
 	}
 	repos := map[string]bool{}
 	for _, r := range c.Repos {
