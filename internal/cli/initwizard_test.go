@@ -289,6 +289,78 @@ func TestAgentPresets(t *testing.T) {
 	}
 }
 
+func TestWizardAcceptsATildePathInsteadOfTheNewestInstall(t *testing.T) {
+	w := newInitWorld(t)
+	oldDir := w.userDir + "/.local/share/cursor-agent/versions/2026.9.30-aaaaaaa"
+	newDir := w.userDir + "/.local/share/cursor-agent/versions/2026.12.04-3564be9"
+	if err := os.MkdirAll(oldDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(newDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := oldDir + "/cursor-agent"
+	newest := newDir + "/cursor-agent"
+	for _, p := range []string{old, newest} {
+		if err := os.WriteFile(p, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.env.Exec = func(_ context.Context, path string, args []string, _ []string) ([]byte, int, error) {
+		switch strings.Join(args, " ") {
+		case "--version":
+			switch path {
+			case old:
+				return []byte("2026.9.30-aaaaaaa\n"), 0, nil
+			case newest:
+				return []byte("2026.12.04-3564be9\n"), 0, nil
+			}
+			return []byte("grok 2.0.13\n"), 0, nil
+		case "status --format json":
+			return []byte(`{"isAuthenticated":true}`), 0, nil
+		}
+		return nil, 127, errors.New("unexpected")
+	}
+	w.asTerminal(initToken)
+	typed := "~/.local/share/cursor-agent/versions/2026.9.30-aaaaaaa/cursor-agent"
+	if code := w.init(answers("cursor", typed, "acme/1", "", "1", "", "y")); code != 0 {
+		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
+	}
+	host, _, _ := config.Load(w.paths.ConfigFile)
+	if host.Platforms["cursor"].Path != old {
+		t.Fatalf("typed path was not accepted: %+v", host.Platforms)
+	}
+}
+
+func TestWizardAcceptsAPathTypedAfterAFailedCheck(t *testing.T) {
+	w := newInitWorld(t)
+	good := "/opt/real/cursor-agent"
+	w.env.Exec = func(_ context.Context, path string, args []string, _ []string) ([]byte, int, error) {
+		switch strings.Join(args, " ") {
+		case "--version":
+			if path == good {
+				return []byte("2026.12.04-3564be9\n"), 0, nil
+			}
+			return []byte("grok 2.0.13\n"), 0, nil
+		case "status --format json":
+			return []byte(`{"isAuthenticated":true}`), 0, nil
+		}
+		return nil, 127, errors.New("unexpected")
+	}
+	w.asTerminal(initToken)
+	// The second path is typed at the retry prompt, not after the word "path".
+	if code := w.init(answers("cursor", "/opt/not-cursor", good, "acme/1", "", "1", "", "y")); code != 0 {
+		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
+	}
+	if !strings.Contains(w.out.String(), "isn't ready") {
+		t.Fatal(w.out.String())
+	}
+	host, _, _ := config.Load(w.paths.ConfigFile)
+	if host.Platforms["cursor"].Path != good {
+		t.Fatalf("retry path was not accepted: %+v", host.Platforms)
+	}
+}
+
 func TestWizardOffersTheCursorInstallItFindsAsTheDefault(t *testing.T) {
 	w := newInitWorld(t)
 	dir := w.userDir + "/.local/share/cursor-agent/versions/2026.12.04-3564be9"

@@ -128,7 +128,7 @@ One binary, `squad`. Only the first five commands exist so far; the rest are the
 
 `squad init` is a guided setup. Run it in a terminal and it asks, one question at a time, explaining what it needs and checking each answer straight away:
 
-1. **AI tools**: which of Claude and Cursor you use. It checks each is installed and logged in, and tells you how to fix it if not. For Cursor it looks in Cursor's own install folder and offers what it finds, because a `cursor-agent` on PATH can be a different tool (it was Grok on one machine); otherwise it asks for the full path.
+1. **AI tools**: which of Claude and Cursor you use. It checks each is installed and logged in, and tells you how to fix it if not. For Cursor it detects macOS, Windows, Linux or a Raspberry Pi and looks in that system's install folder, across the versions Cursor has unpacked there, and offers the newest one that is really Cursor. A `cursor-agent` on PATH can be a different tool (it was Grok on one machine). If nothing is found it asks for the full path; a pasted path or a version folder is accepted.
 2. **GitHub token**: a classic token with the `repo` and `project` scopes. It shows where to create one, hides what you type, checks it, and stores it in a `0600` file.
 3. **Project board**: the GitHub Project as `owner/number`, read off its URL. It shows which columns it will add.
 4. **Repositories**: each as `owner/name`, with its main language. It checks your token can push and that the default branch is protected. If GitHub can't say (a free private repo), it explains the risk and asks whether you accept it on this machine.
