@@ -14,6 +14,7 @@ import (
 
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/config"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/platform"
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/schedule"
 )
 
 // Version is set at build time with -ldflags "-X .../internal/cli.Version=...".
@@ -37,6 +38,11 @@ type Env struct {
 	Now        func() time.Time
 	LookPath   func(string) (string, error)
 	Exec       platform.Exec
+	// Used by `squad init` to install the schedule.
+	GOOS        string
+	Executable  func() (string, error)
+	UID         int
+	ScheduleCmd schedule.Cmd
 }
 
 func (e *Env) now() time.Time {
@@ -57,9 +63,6 @@ type errUsage struct{ msg string }
 func (e errUsage) Error() string { return e.msg }
 
 func usageErr(format string, a ...any) error { return errUsage{fmt.Sprintf(format, a...)} }
-
-// ErrNotImplemented is returned by commands that are still stubs.
-var ErrNotImplemented = errors.New("not implemented yet")
 
 type command struct {
 	summary string
@@ -150,7 +153,3 @@ func parseFlags(fs *flag.FlagSet, args []string) error {
 	}
 	return nil
 }
-
-// Stubs, replaced by the commits that implement them.
-
-func runInit(_ context.Context, _ *Env, _ []string) error { return ErrNotImplemented }

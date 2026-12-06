@@ -347,6 +347,13 @@ func (s *Sweep) preflight(ctx context.Context, cfg api.ConfigBody, usedCache boo
 }
 
 func (s *Sweep) checkRepo(ctx context.Context, gh *github.Client, full string) api.Check {
+	return CheckRepo(ctx, gh, s.Host, full)
+}
+
+// CheckRepo verifies that the token can work in a repo and that its default
+// branch is protected (ADR 0002). `squad init` and every Sweep use it, so both
+// give the same answer.
+func CheckRepo(ctx context.Context, gh *github.Client, host config.Config, full string) api.Check {
 	name := "repo " + full + ": access and protection"
 	fail := func(d string) api.Check { return api.Check{Name: name, Status: api.CheckFail, Detail: d, Repo: full} }
 	info, err := gh.Repo(ctx, full)
@@ -373,7 +380,7 @@ func (s *Sweep) checkRepo(ctx context.Context, gh *github.Client, full string) a
 		}
 		return api.Check{Name: name, Status: api.CheckOK, Repo: full, Detail: info.DefaultBranch + " is protected and requires resolved conversations"}
 	case github.Unverifiable:
-		if s.Host.IsAcknowledged(full) {
+		if host.IsAcknowledged(full) {
 			return api.Check{Name: name, Status: api.CheckOK, Repo: full,
 				Detail: "protection of " + info.DefaultBranch + " cannot be verified here; the risk was acknowledged on the host"}
 		}
