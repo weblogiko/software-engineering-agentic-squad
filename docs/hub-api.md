@@ -26,3 +26,17 @@ Served on the Hub's `127.0.0.1`-only listener, authenticated with the Runner-to-
 - **Config is append-only.** Every edit creates a `config_versions` row with its author; rollback re-activates an older version. This is the audit log required by ADR 0003.
 - **Usage is stored per Run** (`tokens_in`, `tokens_out`, `tokens_cached`, `usd_estimated`, a `measured` flag for the unmeasured bucket, and the price version used). The price table is applied at query time so changing prices re-prices history.
 - **No automatic retry in the API.** The Runner decides whether to retry; the Hub counts attempts per Ticket and refuses past the cap.
+
+## Implementation notes (M1a)
+
+Details fixed while building the first version. The wire types live in `internal/api`.
+
+- **Added calls.** `POST /sweeps/{id}/heartbeat` and `POST /sweeps/{id}/finish` (a Sweep lease must be renewable and releasable, as ADR 0001 says), and `GET /health` for pre-flight. A Run heartbeat also renews its Sweep's lease.
+- **Timing.** Heartbeat about every 45 s; a Run lease lasts 150 s (three missed heartbeats); a Sweep lease lasts 300 s. Lapsed leases are marked `abandoned` inside every deciding call and by a 15 s timer.
+- **Refusals.** `POST /runs` answers `409` with `{"error":"refused","reason":...}`. Reasons: `agent-disabled` (nothing is enabled in the default config), `repo-not-active`, `ticket-busy`, `retry-cap`, `budget-exhausted`, `concurrency-limit`, `sweep-not-active`. `POST /sweeps` answers `409 sweep-active` or `409 paused`.
+- **Retry cap.** Failed and abandoned Runs of a Ticket since its last succeeded Run are counted; cancelled Runs are not. A success resets the count.
+- **Budget guard.** Estimated spend of Runs started since 00:00 UTC against `budget_daily_usd` (0 means no limit).
+- **Pause.** Refuses new Sweeps only; Runs in flight keep their lease and may finish.
+- **Pre-flight storage.** Checks are stored as `events` with kind `preflight` (no extra table). A check naming a repo sets its status: `ok` makes it `active`, `fail` blocks it, `warn` leaves it `pending`.
+- **Finish.** Idempotent for the same status. A Run the Hub already marked abandoned keeps that status, but its usage is still recorded and the call answers `409 run-abandoned`.
+- **Config.** The first call seeds an inert version 1 (no Agent enabled). Editing is M2; the Hub stores versions append-only and one is active.

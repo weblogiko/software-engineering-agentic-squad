@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/api"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/secrets"
 )
 
@@ -22,7 +23,6 @@ type Server struct {
 	Log          *slog.Logger
 	Limiter      *LoginLimiter
 	RunnerSecret secrets.Secret
-	Now          func() time.Time
 }
 
 // NewServer builds a Server.
@@ -30,7 +30,7 @@ func NewServer(store *Store, log *slog.Logger, runnerSecret secrets.Secret) *Ser
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Server{Store: store, Log: log, Limiter: NewLoginLimiter(nil), RunnerSecret: runnerSecret, Now: time.Now}
+	return &Server{Store: store, Log: log, Limiter: NewLoginLimiter(nil), RunnerSecret: runnerSecret}
 }
 
 // RunnerHandler serves the Runner API. Every route requires the
@@ -52,7 +52,7 @@ func (s *Server) runnerAuth(next http.Handler) http.Handler {
 		got := sha256.Sum256([]byte(tok))
 		if !ok || s.RunnerSecret.Empty() || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="squad-runner"`)
-			writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
+			writeErr(w, http.StatusUnauthorized, api.ErrUnauthorized, "", "")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -70,6 +70,9 @@ func (s *Server) Serve(ctx context.Context, uiLn net.Listener, uiTLS *tls.Config
 		}
 	}
 	ui, runner := mk(s.UIHandler()), mk(s.RunnerHandler())
+	stop := make(chan struct{})
+	defer close(stop)
+	go s.leaseSweeper(stop)
 	errc := make(chan error, 2)
 	go func() { errc <- ui.Serve(tls.NewListener(uiLn, uiTLS)) }()
 	go func() { errc <- runner.Serve(runnerLn) }()

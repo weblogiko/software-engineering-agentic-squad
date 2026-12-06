@@ -114,21 +114,38 @@ func (s *Store) migrate() error {
 	return nil
 }
 
-// inTx runs fn in a transaction, committing on nil and rolling back otherwise.
-func (s *Store) inTx(fn func(tx *sql.Tx) error) (err error) {
+// inTx runs fn in a transaction. It commits on nil and rolls back on an
+// unexpected error. A business outcome (see commitable) is returned to the
+// caller but its writes are kept: lease expiry and the usage of an abandoned
+// Run must survive the refusal that reports them.
+func (s *Store) inTx(fn func(tx *sql.Tx) error) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err != nil {
-			_ = tx.Rollback()
-		}
-	}()
-	if err = fn(tx); err != nil {
+	ferr := fn(tx)
+	if ferr != nil && !commitable(ferr) {
+		_ = tx.Rollback()
+		return ferr
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return ferr
+}
+
+// commitable reports whether err is a decided outcome rather than a failure.
+func commitable(err error) bool {
+	var ref *Refusal
+	switch {
+	case errors.As(err, &ref):
+		return true
+	case errors.Is(err, ErrSweepActive), errors.Is(err, ErrPaused), errors.Is(err, ErrSweepNotRunning),
+		errors.Is(err, ErrRunAbandoned), errors.Is(err, ErrRunNotRunning), errors.Is(err, ErrRunConflict),
+		errors.Is(err, ErrUnknownSweep), errors.Is(err, ErrUnknownRun):
+		return true
+	}
+	return false
 }
 
 // Tables lists the user tables (tests and health checks).
