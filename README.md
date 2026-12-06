@@ -140,6 +140,23 @@ Nothing is changed on your machine or on GitHub until you confirm, so you can ty
 
 For scripts there is a non-interactive form: `squad init --non-interactive --token-stdin` with `--platforms`, `--cursor-path`, `--board`, `--repos`, `--agents`, `--interval` and `--ack-unprotected` (see `squad init --help`). It runs the same checks and stops at the first failure. There is no flag that takes the token itself, so it never appears in a command line.
 
+### Build and install
+
+`squad` is a single Go binary, so you need [Go](https://go.dev/dl/) (the version in `go.mod` or newer). From the repository root, build it and put it on your `PATH`:
+
+```sh
+go build -o ~/.local/bin/squad ./cmd/squad     # make sure ~/.local/bin is on your PATH
+squad version                                  # check it works
+```
+
+Or install it into Go's own bin folder (`$(go env GOPATH)/bin`, usually `~/go/bin`, which must be on your `PATH`):
+
+```sh
+go install ./cmd/squad
+```
+
+To try it without installing anything, run it straight from the source: `go run ./cmd/squad init`. Rebuild after pulling new changes, because the binary does not update itself, and a `squad` already installed keeps running the old code until you do.
+
 A typical first run:
 
 ```sh
