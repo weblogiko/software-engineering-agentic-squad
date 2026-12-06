@@ -50,6 +50,19 @@ type initUI struct {
 
 func (u *initUI) say(format string, a ...any) { fmt.Fprintf(u.e.Stdout, format+"\n", a...) }
 
+// errQuit means the user typed quit at a question. Nothing has been applied by
+// then, because the wizard changes nothing before its final confirmation.
+var errQuit = errors.New("quit")
+
+// isQuit reports whether an answer asks to stop the wizard.
+func isQuit(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "q", "quit", "exit":
+		return true
+	}
+	return false
+}
+
 func (u *initUI) line(question, def string) (string, error) {
 	if def != "" {
 		fmt.Fprintf(u.e.Stdout, "%s [%s]: ", question, def)
@@ -61,6 +74,9 @@ func (u *initUI) line(question, def string) (string, error) {
 		return "", errors.New("no answer (end of input)")
 	}
 	s = strings.TrimSpace(s)
+	if isQuit(s) {
+		return "", errQuit
+	}
 	if s == "" {
 		return def, nil
 	}
@@ -148,6 +164,11 @@ func runInit(ctx context.Context, e *Env, args []string) error {
 
 	if wizard {
 		ok, err := runWizard(ctx, e, u, f, st)
+		if errors.Is(err, errQuit) {
+			u.say("")
+			u.say("Okay, stopped. Nothing was changed. Run `squad init` again whenever you're ready.")
+			return nil
+		}
 		if err != nil || !ok {
 			return err
 		}

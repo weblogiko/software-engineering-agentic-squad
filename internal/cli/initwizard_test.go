@@ -324,3 +324,33 @@ func TestWizardOffersTheCursorInstallItFindsAsTheDefault(t *testing.T) {
 		t.Fatalf("%+v", host.Platforms)
 	}
 }
+
+func TestWizardQuitStopsWithoutChangingAnything(t *testing.T) {
+	cases := map[string][]string{
+		"at the first question": {"quit"},
+		"as a short q":          {"q"},
+		"after the board":       {"claude", "acme/1", "exit"},
+		"at the final confirm":  {"claude", "acme/1", "", "1", "", "quit"},
+	}
+	for name, in := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := newInitWorld(t)
+			w.asTerminal(initToken)
+			code := w.init(answers(in...))
+			if code != 0 || !strings.Contains(w.out.String(), "stopped. Nothing was changed") {
+				t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
+			}
+			w.assertNothingInstalled()
+		})
+	}
+}
+
+func TestWizardQuitAtTheTokenPrompt(t *testing.T) {
+	w := newInitWorld(t)
+	w.asTerminal("quit")
+	code := w.init(answers("claude"))
+	if code != 0 || !strings.Contains(w.out.String(), "stopped. Nothing was changed") {
+		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
+	}
+	w.assertNothingInstalled()
+}

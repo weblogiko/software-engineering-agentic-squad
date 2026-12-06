@@ -40,6 +40,8 @@ func (u *initUI) yesNo(question string, def bool) (bool, error) {
 			return false, errors.New("no answer (end of input)")
 		}
 		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "q", "quit", "exit":
+			return false, errQuit
 		case "":
 			return def, nil
 		case "y", "yes":
@@ -47,7 +49,7 @@ func (u *initUI) yesNo(question string, def bool) (bool, error) {
 		case "n", "no":
 			return false, nil
 		}
-		u.say("Please answer y or n.")
+		u.say("Please answer y or n (or quit to stop).")
 	}
 }
 
@@ -64,7 +66,8 @@ func runWizard(ctx context.Context, e *Env, u *initUI, f initFlags, st *initStat
 	u.say("  - Nothing is changed on this machine or on GitHub until you confirm at the end.")
 	u.say("  - Nothing is ever deleted, and the schedule that runs the Squad is installed last.")
 	u.say("  - You can run `squad init` again whenever you like; it changes only what differs.")
-	u.say("  - Press Enter to accept the answer shown in [brackets]. Ctrl-C stops without changes.")
+	u.say("  - Press Enter to accept the answer shown in [brackets].")
+	u.say("  - Type quit at any question to stop. Nothing is changed if you do (Ctrl-C works too).")
 
 	if err := wizPlatforms(ctx, e, u, f, st); err != nil {
 		return false, err
@@ -283,8 +286,11 @@ func wizToken(ctx context.Context, e *Env, u *initUI, f initFlags, st *initState
 		}
 		fmt.Fprintln(e.Stdout)
 		raw = strings.TrimSpace(raw)
+		if isQuit(raw) {
+			return errQuit
+		}
 		if !plausibleToken(raw) {
-			u.say("That doesn't look like a token (it should be one string, with no spaces).")
+			u.say("That doesn't look like a token (it should be one string, with no spaces). Type quit to stop.")
 			continue
 		}
 		gh := github.New(secrets.New(raw), e.GitHubBase, nil)
