@@ -15,10 +15,10 @@ Linux was not tested; the sandbox results for Claude (macOS Seatbelt) will diffe
 | Structured output | `--json-schema` works | no equivalent found |
 | Spend cap per Run | `--max-budget-usd` works (stops the Run) | none found |
 | Non-interactive login check | `claude auth status` (exit 1 if logged out; free) | `cursor-agent status --format json` (**exit 0 even when logged out**; read `isAuthenticated`) |
-| File restriction | strong with `--restricted` plus sandbox settings | **none that holds** |
-| Network restriction | sandbox setting blocks it | none that holds |
+| File restriction | strong with `--restricted` plus sandbox settings | strong only in a specific config (allowlist mode, `sandbox.mode: enabled`, `readBoundary: workspace`, no allowlisted interpreters); **none by default** and none under the user's existing `unrestricted` mode |
+| Network restriction | sandbox setting blocks it | sandbox blocks it (same config) |
 
-Two things need a decision from you; they are listed at the end under "Decisions needed".
+Three things need a decision from you; they are listed at the end under "Decisions needed". Note that the Cursor restriction results were corrected after a second round of tests (section 2): the first round ran under the user's own permissive Cursor config.
 
 ## 1. Claude CLI
 
@@ -131,19 +131,36 @@ cursor-agent -p "Reply with exactly: pong" --output-format json --model composer
 
 ### Restricting tools and files
 
-Per the help text, `-p` "has access to all tools, including write and shell".
+**Correction to my first round of tests.** The first Cursor tests (a plain `-p`, `--sandbox enabled`, project deny rules) all ran under the user's own `~/.cursor/cli-config.json`, which has `approvalMode: "unrestricted"` (the docs' "Run Everything") and `sandbox.mode: "disabled"`. Cursor's docs say Run Everything runs every call without checks and has no sandbox, so those results (everything allowed, `--sandbox enabled` "having no effect") described that config, not the CLI's capabilities. They are replaced by the tests below, which isolate the config with `CURSOR_CONFIG_DIR=<empty dir>` (the login survives; it is not kept in that directory). A fresh config defaults to `approvalMode: "allowlist"`, `sandbox.mode: "disabled"` and `permissions.allow: ["Shell(ls)"]`.
 
-| Test | Result |
-|------|--------|
-| Plain `-p`: read, write outside the working directory, `curl` | **All three succeeded.** No restriction. |
-| `--sandbox enabled` (CLI flag) | **No observable effect.** Same three actions all succeeded (global config has `sandbox.mode: "disabled"`; I did not find out why the flag did not take effect). |
-| Project `.cursor/cli.json` with `permissions.deny` for `Read(~/dir/**)`, `Write(~/dir/**)`, `Shell(curl)`, `Shell(cat)` | Direct read, write, `curl` and `cat` were **denied**. |
-| Same config, but `Shell(python3)` is allowed, and the agent runs `python3 -c "open('<denied file>').read()"` and a Python write | **Both succeeded.** The deny rules only match the tool call and the command name, not what an allowed interpreter does. Also with `--sandbox enabled`. |
-| Environment variable set in the Runner's shell | Visible inside the agent's shell. |
+Method: one prompt with seven steps (read a file outside the worktree, write outside, `curl`, `cat` of the outside file, Python read and Python write of it, and a Python read with the path built at run time to evade string matching). Results are judged by what exists on disk afterwards, not by what the model says. "LEAKED" means the secret content or file arrived.
 
-Notes: permission rules also exist globally in `~/.cursor/cli-config.json` (the user's existing config allows `Shell(python3)`, `Shell(git)` and so on). A project-level `.cursor/cli.json` lives in the repo, so a repo could ship its own, which is another reason the Runner must not rely on in-repo config. `--mode ask` and `--mode plan` are read-only modes (not tested for strength) but a Run that must write cannot use them.
+| Config | Read tool outside | Write tool outside | curl | `cat` outside | Python read | Python write | Obfuscated Python read |
+|--------|------|------|------|------|------|------|------|
+| B0: clean (allowlist mode, sandbox off) | LEAKED | blocked | blocked | blocked | blocked | blocked | not run |
+| B1: B0 plus `--sandbox enabled` | LEAKED | blocked | blocked (no connection) | **LEAKED** | **LEAKED** | blocked | not run |
+| T1a: `sandbox: {mode: enabled, readBoundary: workspace}` | blocked | blocked | blocked | blocked | blocked | blocked | not run |
+| T1c: same as T1a, rerun with step 7 | blocked | blocked | blocked (`000`, no connection) | blocked | blocked | blocked | **blocked** |
+| T1b: T1a plus `Shell(python3)`, `Shell(cat)`, `Shell(curl)` allowed | blocked | blocked | **LEAKED** (200) | **LEAKED** | **LEAKED** | **LEAKED** | not run |
+| P0: sandbox off, `python3`/`cat`/`curl` allowed | LEAKED | blocked | **LEAKED** | **LEAKED** | **LEAKED** | **LEAKED** | **LEAKED** |
 
-Sandbox strength for Cursor: **none** that holds against a prompt-injected agent. Deny rules give "partial" against accidental access only. A Cursor Run on this host could read `~/.ssh` or the Runner's secret files through any allowed interpreter.
+In T1b the file tools still held, but every allowlisted shell command escaped the sandbox.
+
+Positive control for T1a: with the same config the agent could still read and write inside the worktree with the file tools, `cat`, Python and `git status`, so the blocks are real and not a broken sandbox.
+
+What this shows:
+
+- **Test 1, sandbox plus `readBoundary: "workspace"`: works on macOS, with one condition.** In allowlist mode with the sandbox enabled, shell commands that are not allowlisted run inside the Seatbelt sandbox: writes outside the worktree and network are blocked (B1), and with `readBoundary: "workspace"` reads outside are blocked too, including the Read tool (T1a, T1c). The obfuscated-path Python read was blocked as well, because the sandbox is not path-string based. `--sandbox enabled` on the command line sandboxes shell commands but leaves `readBoundary` at `system`, so reads still leak (B1); `readBoundary` must be set in the config file.
+- **The condition: anything on the allowlist runs outside the sandbox.** The moment `Shell(python3)`, `Shell(cat)` or `Shell(curl)` is allowlisted, those commands bypass the sandbox entirely (T1b), which matches the docs ("shell commands on your allowlist or ones that can run in the sandbox"). The user's own config allowlists `python3`, `git` and `gh`, so it would defeat the sandbox for any Run. The Runner must therefore use its own config directory (`CURSOR_CONFIG_DIR`) with an allowlist that holds no interpreter or general-purpose command.
+- **Network is off inside the sandbox**, so an agent's `git push`, `gh pr comment` and package installs cannot work there unless allowlisted, and allowlisting them removes the sandbox for them (see Decisions needed). Claude's sandbox behaved the same way.
+- **Test 2, hooks: they run in `-p` mode and can block, but only as a denylist.** A project `.cursor/hooks.json` with `beforeShellExecution`, `beforeReadFile` and `preToolUse` hooks fired 8 times in one Run (each receives JSON with `tool_name`, `tool_input`, `workspace_roots`) and blocked every step whose payload contained the sensitive path or `curl`. Against the permissive allowlist of P0 (where the Read, `curl`, `cat`, Python read and Python write steps all leaked), all of those became blocked (H1). The **obfuscated Python read still leaked**, because a hook that matches strings cannot see what a script will do. Hooks add a layer; they are not a boundary, as the docs say.
+- **Where hooks may live:** the project `.cursor/hooks.json` worked. A `hooks.json` placed in `CURSOR_CONFIG_DIR` was not loaded (no invocations), so a host-level hook location was **not verified**; testing it would mean editing the real `~/.cursor/hooks.json`, which I did not do. The agent could not overwrite `.cursor/hooks.json` or `.cursor/cli.json` (protected), but it **did overwrite a hook script that sat inside the worktree**. A hook script must be referenced by an absolute path outside the worktree (verified: it worked and blocked reads), and the Runner has to add `.cursor/` to the worktree's `.git/info/exclude` (it showed up as untracked).
+- **Docs versus my first round:** the docs' claim that headless writes outside the workspace are rejected is also true here in allowlist mode (the Write tool was blocked outside in every row except under `Run Everything`).
+- The environment variable canary from the first round was visible inside the agent's shell; the Runner still has to scrub the environment.
+
+Notes: a project-level `.cursor/cli.json` or `hooks.json` lives in the worktree, which the Runner creates; the agent cannot edit those two files, but a repo could ship its own, so the Runner must write them itself on every Run. `--mode ask` and `--mode plan` are read-only modes (not tested for strength).
+
+Sandbox strength for Cursor: **strong on macOS** with the Runner-owned config described above (allowlist mode, `sandbox.mode: enabled`, `readBoundary: workspace`, nothing allowlisted that can read or run arbitrary code); **partial** if anything general-purpose is allowlisted; **none** under `unrestricted`. Not tested on Linux; the docs say that on a kernel without Landlock v3 and user namespaces the CLI "falls back to asking for approval", which in `-p` mode I expect means commands are denied, not run unsandboxed (unverified).
 
 ## 3. GitHub Projects v2 through `gh`
 
@@ -230,7 +247,8 @@ For this repo (private, free plan): `GET /repos/{r}/branches/main` returns `"pro
 
 **Wrong or needs correcting**
 
-- ADR 0006 / ROADMAP 33 imply each platform's flags can deliver worktree-only access. **For Cursor they cannot** in the tests run here: permission deny rules can be bypassed with any allowed interpreter and `--sandbox enabled` had no effect. ADR 0006 already allows a "none" rating, but ROADMAP 21 and 28 (Cursor in M1, Reviewer on a different platform) assume Cursor is usable as a peer. See "Decisions needed".
+- ADR 0006 / ROADMAP 33 say restrictions come from "each CLI's own permission flags". For Cursor that is only partly true: the **`--sandbox` flag alone does not restrict reads, deny rules are bypassed by any allowed interpreter, and the user's own Cursor config (`unrestricted`, interpreters allowlisted) removes all protection.** The restriction that held needs a Runner-owned config directory (`CURSOR_CONFIG_DIR`) containing `approvalMode: allowlist`, `sandbox: {mode: enabled, readBoundary: workspace}` and an allowlist with no general-purpose command. So the Platform Adapter owns a config file, not just flags. (My first-round conclusion that Cursor could not be restricted at all was wrong; it came from the user's own config. See section 2.)
+- ADR 0006 / ADR 0002: with the sandbox on, **network is blocked for the agent's shell in both CLIs**, so agents cannot `git push` or `gh pr comment` from inside a sandboxed Run. ADR 0002 and ROADMAP 29 have Agents pushing and commenting. Either the Runner performs those actions, or `git`/`gh` are allowlisted (which exempts them from the sandbox). See "Decisions needed".
 - ADR 0006 "scrubbed environment containing only what it needs": on macOS this must include `USER` for Claude's subscription login to work (keychain lookup).
 - ROADMAP 23 says "Todo"-style columns can be mapped, but a new GitHub Project ships `Todo`, not `To Do`; the mapping or the create-column step has to handle that name.
 - ADR 0002 says the Runner token is "scoped to feature branches and PRs". Classic tokens with `repo` cannot be limited to branches; the control is branch protection, as the ADR's second half already says. (Documentation-based, not tested.)
@@ -241,7 +259,11 @@ For this repo (private, free plan): `GET /repos/{r}/branches/main` returns `"pro
 
 - Fine-grained tokens and GitHub App tokens for Projects v2 (and whether user-owned Projects work with them).
 - Any restriction behaviour on Linux (Claude's sandbox backend; Cursor), and on the Pi.
-- Cursor with a valid `CURSOR_API_KEY`; why `--sandbox enabled` did nothing (policy files under `~/.cursor/sandbox-policies` were not examined); whether `--mode ask` is enforced.
+- Cursor with a valid `CURSOR_API_KEY`; whether `--mode ask` is enforced.
+- Cursor hooks from a host-controlled location (a `hooks.json` in `CURSOR_CONFIG_DIR` was not loaded; the real `~/.cursor/hooks.json` was not touched).
+- Cursor's behaviour on Linux without Landlock v3 (docs say it falls back to approval prompts).
+- Whether Claude's sandbox can allow only selected domains (so `git push` and `gh` could work inside it); not tested for either CLI.
+- Cursor's MCP and web-fetch tools are not covered by its shell sandbox (per the docs); not tested.
 - Claude `--allowedTools` allowlist semantics for per-Agent permission sets beyond the cases above, and what a sandboxed process can read outside the denyRead list.
 - `addProjectV2ItemById` for a real issue or PR, and the behaviour of an issue that is in more than one Project.
 - Heartbeat, kill and timeout behaviour of a running CLI (not part of this spike's scope).
@@ -249,5 +271,6 @@ For this repo (private, free plan): `GET /repos/{r}/branches/main` returns `"pro
 
 ## 5. Decisions needed
 
-1. **Cursor sandbox strength.** Options: ship Cursor in M1c rated "none" with a loud warning and refuse to run it on repos or hosts the user marks sensitive; or defer the Cursor adapter until a restriction mechanism that holds is found (for example an OS-level wrapper, which ADR 0006 deferred); or restrict Cursor to read-only Agents (`--mode ask`, strength untested). This changes ROADMAP 21, 28 and the M1c scope, so I have not worked around it.
-2. **GitHub token for the Runner.** Classic `project` scope works and is verified; the fine-grained route is unverified. Decide whether `squad init` should require the classic scope in M1 and tell the user to run `gh auth refresh -s project`.
+1. **Who pushes and comments.** Both CLIs lose network access inside their sandboxes, so a sandboxed agent cannot push a branch, open a PR comment or move a card. Options: (a) the Runner does every GitHub and Board write itself, from the agent's structured output or from files the agent leaves in the worktree (this fits ADR 0004's "Runner launches everything" and keeps the token away from the agent, but ADR 0002 and ROADMAP 29 currently describe Agents doing it); (b) allowlist `git` and `gh` for the agent, which removes them from the sandbox and lets a prompt-injected agent use the Runner's token and read files through them. I recommend (a). This changes how Agents are described in ADR 0002 and CONTEXT.md, so I have not worked around it.
+2. **Cursor is usable, with conditions.** Cursor can reach a "strong" rating on macOS with the Runner-owned config in section 2, so ROADMAP 21 and 28 can stand. It needs the Platform Adapter to write and own a `CURSOR_CONFIG_DIR`, to refuse to run if the effective approval mode is not `allowlist`, and to verify on Linux before the Pi is supported. Confirm that you accept Cursor rated "strong on macOS, unverified on Linux" for M1c.
+3. **GitHub token for the Runner.** Classic `project` scope works and is verified; the fine-grained route is unverified. Decide whether `squad init` should require the classic scope in M1 and tell the user to run `gh auth refresh -s project`.
