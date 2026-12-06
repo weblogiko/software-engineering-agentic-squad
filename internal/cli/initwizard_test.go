@@ -288,3 +288,39 @@ func TestAgentPresets(t *testing.T) {
 		t.Fatal(g)
 	}
 }
+
+func TestWizardOffersTheCursorInstallItFindsAsTheDefault(t *testing.T) {
+	w := newInitWorld(t)
+	dir := w.userDir + "/.local/share/cursor-agent/versions/2026.12.04-3564be9"
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	real := dir + "/cursor-agent"
+	if err := os.WriteFile(real, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.env.Exec = func(_ context.Context, path string, args []string, _ []string) ([]byte, int, error) {
+		switch strings.Join(args, " ") {
+		case "--version":
+			if path == real {
+				return []byte("2026.12.04-3564be9\n"), 0, nil
+			}
+			return []byte("grok 2.0.13 (c886b8920efa)\n"), 0, nil
+		case "status --format json":
+			return []byte(`{"isAuthenticated":true}`), 0, nil
+		}
+		return nil, 127, errors.New("unexpected")
+	}
+	w.asTerminal(initToken)
+	// The empty answer to the path question accepts the discovered default.
+	if code := w.init(answers("cursor", "", "acme/1", "", "1", "", "y")); code != 0 {
+		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
+	}
+	if !strings.Contains(w.out.String(), "Found Cursor's own install at "+real) {
+		t.Fatal(w.out.String())
+	}
+	host, _, _ := config.Load(w.paths.ConfigFile)
+	if host.Platforms["cursor"].Path != real {
+		t.Fatalf("%+v", host.Platforms)
+	}
+}

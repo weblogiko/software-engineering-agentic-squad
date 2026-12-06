@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/api"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/config"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/github"
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/platform"
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/runenv"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/runner"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/secrets"
 )
@@ -95,6 +98,7 @@ func wizPlatforms(ctx context.Context, e *Env, u *initUI, f initFlags, st *initS
 	u.say("  claude  Claude Code. Log in first with:  claude auth login")
 	u.say("  cursor  Cursor's agent CLI. Needs the full path of the real binary,")
 	u.say("          because a `cursor-agent` found on PATH can be a different tool.")
+	u.say("          I'll look in Cursor's own install folder first.")
 	u.say("")
 	u.say("List the ones you want to use, separated by commas. I'll check each one is")
 	u.say("installed and logged in; this costs nothing.")
@@ -166,9 +170,10 @@ func wizOnePlatform(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 	}
 	askPath := func() error {
 		u.say("")
-		u.say("Where is the real Cursor CLI? Give its full path, for example")
-		u.say("  /Users/you/.local/bin/cursor-agent   (run `which -a cursor-agent` to see candidates)")
-		u.say("Check it by running `<path> --version`: it should print a date version such as 2026.12.04-abc1234.")
+		u.say("Where is the real Cursor CLI? Give its full path. Cursor installs it at")
+		u.say("  ~/.local/share/cursor-agent/versions/<version>/cursor-agent")
+		u.say("Don't trust `cursor-agent` on PATH: another tool (such as Grok) can take that name.")
+		u.say("Check a path by running `<path> --version`: it should print a date version such as 2026.12.04-abc1234.")
 		p, err := u.line("Full path of the Cursor CLI", pc.Path)
 		if err != nil {
 			return err
@@ -177,6 +182,18 @@ func wizOnePlatform(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 		return nil
 	}
 	if name == "cursor" && pc.Path == "" {
+		if home, err := e.UserHome(); err == nil {
+			run := e.Exec
+			if run == nil {
+				run = platform.OSExec(os.TempDir())
+			}
+			env := runenv.Scrubbed(e.Getenv, runenv.Options{})
+			if found := platform.DiscoverCursor(ctx, run, home, env); found != "" {
+				u.say("")
+				u.say("Found Cursor's own install at %s.", found)
+				pc.Path = found
+			}
+		}
 		if err := askPath(); err != nil {
 			return false, err
 		}
