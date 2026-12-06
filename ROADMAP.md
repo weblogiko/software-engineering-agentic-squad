@@ -45,7 +45,7 @@ Phase: **design (grilling session)**. No code yet.
 | 33 | Runs restricted via each CLI's permission flags, scrubbed environment, and a per-platform sandbox-strength report in pre-flight; container sandboxing deferred | ADR 0006 |
 | 34 | Runner-facing Hub API and table list agreed; the Hub, not the Runner, decides whether a Run may start | [docs/hub-api.md](docs/hub-api.md) |
 | 35 | `squad init` is idempotent (re-running changes only what differs and never duplicates a job or column), installs the schedule last after every check passes, never deletes without `squad uninstall --purge`, and has a non-interactive mode; no dry-run flag | this file |
-| 36 | M1 Hub pages, all read-only plus login: Needs Human (landing), Activity, Costs, Health, Config with version history; editing, schedule switch and pause move to M2; Ticket, PR and log text is always rendered as escaped plain text | this file |
+| 36 | M1 Hub pages, all read-only plus login: Needs Human (landing), Activity, Costs, Health, Config with version history; editing and the schedule switch move to M2, but Pause (operator-only, audit-logged, checked at the start of each Sweep, does not stop Runs in flight) is in M1; Ticket, PR and log text is always rendered as escaped plain text | this file |
 
 ## Deferred
 
@@ -62,7 +62,7 @@ Phase: **design (grilling session)**. No code yet.
 ### M1: Core loop (proposed)
 GitHub Board only (confirmed), AI platforms Claude and Cursor behind a Platform Adapter interface (Codex and Gemini in M1.5). Agents: PM (Triage and Card Runs), Product Owner, plus Implementation + Reviewer for Go and Python.
 The PM owns cards in To Do: it handles small cards itself, or creates child Tickets for the PO (and, from M2, the Architect). A human always decides when a card is Ready.
-Includes `squad init`, `squad sweep` (lock, pre-flight), Run Ledger, `needs-human`, PR Trail rules, parent/child links and blocked-by, and a minimal Hub (login, Run list, tokens and cost per Run).
+Includes a Pause control in the Hub, `squad init`, `squad sweep` (lock, pre-flight), Run Ledger, `needs-human`, PR Trail rules, parent/child links and blocked-by, and a minimal Hub (login, Run list, tokens and cost per Run).
 Excluded: Architect, QA, JIRA, Trello, other Stacks, Hub config editing.
 
 ### M2: QA, Architect and more Stacks
