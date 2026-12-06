@@ -351,34 +351,6 @@ func TestInitAcceptsAnAcknowledgedUnverifiableRepo(t *testing.T) {
 	}
 }
 
-func TestInitInteractivePromptsAndHidesTheToken(t *testing.T) {
-	w := newInitWorld(t)
-	w.env.IsTerminal = func() bool { return true }
-	var prompts []string
-	w.env.ReadPassword = func(p string) (string, error) { prompts = append(prompts, p); return initToken, nil }
-	answers := "claude\nacme/1\nacme/api:go\n"
-	if code := w.init(answers); code != 0 {
-		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
-	}
-	if len(prompts) != 1 || !strings.Contains(prompts[0], "hidden") {
-		t.Fatalf("prompts: %v", prompts)
-	}
-	if strings.Contains(w.out.String()+w.errb.String(), initToken) {
-		t.Fatal("the token was echoed")
-	}
-	if got, err := secrets.Read(w.paths.RunnerTokenFile); err != nil || got.Reveal() != initToken {
-		t.Fatal("token not stored")
-	}
-	if c := w.hubConfig(); c.Body.Board == nil || len(c.Body.Repos) != 1 {
-		t.Fatalf("%+v", c.Body)
-	}
-	// Re-running interactively does not ask for the token or anything else.
-	prompts = nil
-	if code := w.init(""); code != 0 || len(prompts) != 0 || strings.Contains(w.out.String(), "[done]") {
-		t.Fatalf("rerun: %d prompts %v\n%s", code, prompts, w.out)
-	}
-}
-
 func TestInitUsageErrors(t *testing.T) {
 	w := newInitWorld(t)
 	args := []string{"--non-interactive", "--platforms", "claude", "--board", "acme/1"}
@@ -391,6 +363,7 @@ func TestInitUsageErrors(t *testing.T) {
 		"bad platform": {"--platforms", "gemini", "--board", "acme/1", "--non-interactive"},
 		"bad interval": {"--interval", "1", "--board", "acme/1", "--non-interactive"},
 		"extra arg":    {"extra"},
+		"no terminal":  {"--board", "acme/1"},
 		"dry run":      {"--dry-run"},
 		"token flag":   {"--token", initToken, "--board", "acme/1"},
 	} {

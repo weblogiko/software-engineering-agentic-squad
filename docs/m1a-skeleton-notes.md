@@ -5,19 +5,24 @@ changes a design decision.
 
 ## `squad init`
 
+- On a terminal it is a seven-step wizard: each step explains what is needed and checks the
+  answer at once, and nothing is changed until a final confirmation. Without a terminal it
+  refuses to run unless `--non-interactive` (or `--token-stdin`) is given; that form takes
+  every answer from flags and fails on the first problem. Both share the same checks and
+  the same apply step.
 - Re-runnable. It checks everything first (AI platform logins, the GitHub token
   and its scopes, read access to the Board, each repo and its protection), and
   only then changes anything. The OS schedule is installed last, so a machine
   that fails a check never starts running Sweeps. There is no dry-run flag.
-- **The GitHub token** (decision 41) is read from a hidden prompt, or from the
-  first line of stdin with `--token-stdin`. There is no `--token` flag, so it
+- **The GitHub token** (decision 41) is read from a hidden prompt (the wizard
+  re-asks up to three times), or from the first line of stdin with `--token-stdin`. There is no `--token` flag, so it
   never appears in argv. It is validated (classic token, `repo` and `project`
   scopes, Projects read on the configured Board) before it is stored, and a bad
   replacement never overwrites a good token. It is stored in
   `$SQUAD_HOME/secrets/`, mode 0600, and is never printed, logged or sent to the
   Hub. Running without `--replace-token` reuses the stored token.
-- A flag that is not given keeps the current value, so a re-run changes only
-  what you ask to change. `--repos` and `--agents` replace the whole list.
+- In the wizard each question suggests the current answer; with flags, one that is not
+  given keeps the current value. Either way a re-run changes only what differs. `--repos` and `--agents` replace the whole list.
 - Missing mandatory Board columns are added with every existing option id
   resent (the Projects v2 wipe hazard). GitHub's default `Todo` column stands
   in for the To Do Stage; no second column is created.

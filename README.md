@@ -126,21 +126,24 @@ One binary, `squad`. Only the first five commands exist so far; the rest are the
 | `squad eval` | Evaluate agent prompts against fixture repos. | not yet |
 | `squad uninstall [--purge]` | Remove the scheduled job; with `--purge`, also data and secrets. | not yet |
 
-Today `squad init` takes these answers, from flags, or from a prompt on a terminal for the platform, board, repos and token (agents and interval are flags only; use `--non-interactive` to never prompt):
+`squad init` is a guided setup. Run it in a terminal and it asks, one question at a time, explaining what it needs and checking each answer straight away:
 
-1. **AI platforms** (`--platforms claude,cursor`, plus `--claude-path` and `--cursor-path`). It checks each CLI is installed and logged in. Cursor needs the path of the real Cursor CLI.
-2. **The GitHub Project** to use as the board (`--board owner/number`). Only GitHub Projects is supported so far.
-3. **Repos to monitor** (`--repos owner/name[:stack],...`). Each must be reachable and have a protected default branch, unless you accept the risk with `--ack-unprotected`.
-4. **Agents to enable** (`--agents`). None are enabled by default.
-5. **How often to check** (`--interval`). Default **30 minutes**, minimum 2.
-6. **The GitHub token**, from a hidden prompt or `--token-stdin`. There is no flag that takes the token itself. It is checked (classic token, `repo` and `project` scopes, can read the board) before it is stored.
+1. **AI tools**: which of Claude and Cursor you use. It checks each is installed and logged in, and tells you how to fix it if not. Cursor needs the full path of the real CLI.
+2. **GitHub token**: a classic token with the `repo` and `project` scopes. It shows where to create one, hides what you type, checks it, and stores it in a `0600` file.
+3. **Project board**: the GitHub Project as `owner/number`, read off its URL. It shows which columns it will add.
+4. **Repositories**: each as `owner/name`, with its main language. It checks your token can push and that the default branch is protected. If GitHub can't say (a free private repo), it explains the risk and asks whether you accept it on this machine.
+5. **Agents**: a preset (none yet, Solo dev, Delivery team, Full squad).
+6. **How often to check**: default **30 minutes**, minimum 2.
+7. **Review**: a summary of everything, then one confirmation.
 
-It checks everything first, then adds any missing board columns, writes the Hub configuration and the host config, generates the Hub-Runner secret, and installs the schedule last (`launchd` on macOS, a `systemd` timer on Linux, `cron` as fallback). It is **idempotent**: a flag you leave out keeps its current value, re-running changes only what differs, and it never duplicates a job or column. It never deletes anything. There is no dry-run flag. The Hub creates its self-signed certificate the first time you run `squad hub serve`.
+Nothing is changed on your machine or on GitHub until you confirm. It then adds any missing board columns, writes the Hub configuration and the host config, generates the Hub-Runner secret, and installs the schedule last (`launchd` on macOS, a `systemd` timer on Linux, `cron` as fallback). It is **idempotent**: run it again and each question suggests your current answer, only what differs is changed, and it never duplicates a job or column. It never deletes anything. There is no dry-run flag. The Hub creates its self-signed certificate the first time you run `squad hub serve`.
+
+For scripts there is a non-interactive form: `squad init --non-interactive --token-stdin` with `--platforms`, `--cursor-path`, `--board`, `--repos`, `--agents`, `--interval` and `--ack-unprotected` (see `squad init --help`). It runs the same checks and stops at the first failure. There is no flag that takes the token itself, so it never appears in a command line.
 
 A typical first run:
 
 ```sh
-squad init                      # answer the prompts
+squad init                      # the guided setup
 squad user add <name>           # create a Hub login
 squad hub serve                 # start the Hub; the schedule runs `squad sweep`
 ```
