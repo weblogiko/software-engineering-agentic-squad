@@ -54,6 +54,18 @@ func (u *initUI) say(format string, a ...any) { fmt.Fprintf(u.e.Stdout, format+"
 // then, because the wizard changes nothing before its final confirmation.
 var errQuit = errors.New("quit")
 
+// errBack means the user typed back: return to the previous step. Steps are
+// safe to run again because each one suggests the answer already given.
+var errBack = errors.New("back")
+
+func isBack(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "b", "back":
+		return true
+	}
+	return false
+}
+
 // isQuit reports whether an answer asks to stop the wizard.
 func isQuit(s string) bool {
 	switch strings.ToLower(strings.TrimSpace(s)) {
@@ -76,6 +88,9 @@ func (u *initUI) line(question, def string) (string, error) {
 	s = strings.TrimSpace(s)
 	if isQuit(s) {
 		return "", errQuit
+	}
+	if isBack(s) {
+		return "", errBack
 	}
 	if s == "" {
 		return def, nil

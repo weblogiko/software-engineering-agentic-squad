@@ -354,3 +354,63 @@ func TestWizardQuitAtTheTokenPrompt(t *testing.T) {
 	}
 	w.assertNothingInstalled()
 }
+
+func TestWizardBackReturnsToThePreviousStepAndKeepsAnswers(t *testing.T) {
+	w := newInitWorld(t)
+	prompts := w.asTerminal(initToken)
+	// board: back (to the token step), keep the token, then carry on as in happy.
+	in := answers("claude", "back", "y", "acme/1", "acme/api", "go", "", "2", "", "y")
+	if code := w.init(in); code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, w.out, w.errb)
+	}
+	if len(*prompts) != 1 {
+		t.Fatalf("the token was asked for %d times; going back must keep it", len(*prompts))
+	}
+	if !strings.Contains(w.out.String(), "You already gave me a working token") {
+		t.Fatal(w.out.String())
+	}
+	if strings.Count(w.out.String(), "Step 2 of 7") != 2 {
+		t.Fatalf("step 2 should be shown twice:\n%s", w.out)
+	}
+}
+
+func TestWizardBackKeepsRepositoriesAlreadyAdded(t *testing.T) {
+	w := newInitWorld(t)
+	w.asTerminal(initToken)
+	// Add a repo, go back to the board, accept it, keep the repo, finish.
+	in := answers("claude", "acme/1", "acme/api", "go", "back", "", "y", "", "2", "", "y")
+	if code := w.init(in); code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, w.out, w.errb)
+	}
+	if !strings.Contains(w.out.String(), "Currently: acme/api") {
+		t.Fatal(w.out.String())
+	}
+	if c := w.hubConfig(); len(c.Body.Repos) != 1 || c.Body.Repos[0].FullName != "acme/api" || c.Body.Repos[0].Stack != "go" {
+		t.Fatalf("%+v", c.Body.Repos)
+	}
+}
+
+func TestWizardBackAtTheFirstQuestionSaysSo(t *testing.T) {
+	w := newInitWorld(t)
+	w.asTerminal(initToken)
+	if code := w.init(answers("back", "claude", "acme/1", "acme/api", "go", "", "2", "", "y")); code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, w.out, w.errb)
+	}
+	if !strings.Contains(w.out.String(), "nothing to go back to") {
+		t.Fatal(w.out.String())
+	}
+}
+
+func TestWizardBackFromTheConfirmationChangesNothingUntilYes(t *testing.T) {
+	w := newInitWorld(t)
+	w.asTerminal(initToken)
+	// At the confirmation go back to the interval, change it, then confirm.
+	in := answers("claude", "acme/1", "", "1", "", "back", "45", "y")
+	if code := w.init(in); code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, w.out, w.errb)
+	}
+	host, _, _ := config.Load(w.paths.ConfigFile)
+	if host.Schedule.IntervalMinutes != 45 {
+		t.Fatalf("interval %d\n%s", host.Schedule.IntervalMinutes, w.out)
+	}
+}

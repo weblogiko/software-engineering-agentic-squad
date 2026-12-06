@@ -25,6 +25,9 @@ const wizardSteps = 7
 func (u *initUI) step(n int, title string) {
 	u.say("")
 	u.say("── Step %d of %d: %s ──", n, wizardSteps, title)
+	if n > 1 {
+		u.say("(type back to return to the previous step, or quit to stop)")
+	}
 	u.say("")
 }
 
@@ -42,6 +45,8 @@ func (u *initUI) yesNo(question string, def bool) (bool, error) {
 		switch strings.ToLower(strings.TrimSpace(s)) {
 		case "q", "quit", "exit":
 			return false, errQuit
+		case "b", "back":
+			return false, errBack
 		case "":
 			return def, nil
 		case "y", "yes":
@@ -49,7 +54,7 @@ func (u *initUI) yesNo(question string, def bool) (bool, error) {
 		case "n", "no":
 			return false, nil
 		}
-		u.say("Please answer y or n (or quit to stop).")
+		u.say("Please answer y or n (or back, or quit).")
 	}
 }
 
@@ -57,6 +62,8 @@ func (u *initUI) yesNo(question string, def bool) (bool, error) {
 // is given. Nothing is changed on this machine or on GitHub until the final
 // confirmation. It returns false if the user declined to apply.
 func runWizard(ctx context.Context, e *Env, u *initUI, f initFlags, st *initState) (bool, error) {
+	var applied bool
+	visited := make([]bool, wizardSteps)
 	u.say("Welcome to the Software Engineering Agentic Squad setup.")
 	u.say("")
 	u.say("I'll ask you %d things, one at a time. For each I'll explain what I need and", wizardSteps)
@@ -67,27 +74,54 @@ func runWizard(ctx context.Context, e *Env, u *initUI, f initFlags, st *initStat
 	u.say("  - Nothing is ever deleted, and the schedule that runs the Squad is installed last.")
 	u.say("  - You can run `squad init` again whenever you like; it changes only what differs.")
 	u.say("  - Press Enter to accept the answer shown in [brackets].")
+	u.say("  - Type back at any question to return to the previous step; your answers are kept.")
 	u.say("  - Type quit at any question to stop. Nothing is changed if you do (Ctrl-C works too).")
 
-	if err := wizPlatforms(ctx, e, u, f, st); err != nil {
-		return false, err
+	steps := []func(f initFlags) error{
+		func(f initFlags) error { return wizPlatforms(ctx, e, u, f, st) },
+		func(f initFlags) error { return wizToken(ctx, e, u, f, st) },
+		func(f initFlags) error { return wizBoard(ctx, u, f, st) },
+		func(f initFlags) error { return wizRepos(ctx, u, f, st) },
+		func(f initFlags) error { return wizAgents(u, f, st) },
+		func(f initFlags) error { return wizInterval(u, f, st) },
+		func(initFlags) error {
+			ok, err := wizConfirm(u, st)
+			applied = ok
+			return err
+		},
 	}
-	if err := wizToken(ctx, e, u, f, st); err != nil {
-		return false, err
+	for i := 0; i < len(steps); {
+		fl := f
+		if visited[i] {
+			// Flags only suggest the first answer; on a revisit keep what the user chose.
+			fl = revisitFlags(f)
+		}
+		visited[i] = true
+		err := steps[i](fl)
+		switch {
+		case err == nil:
+			i++
+		case errors.Is(err, errBack):
+			if i == 0 {
+				u.say("")
+				u.say("This is the first question, so there is nothing to go back to.")
+			} else {
+				i--
+			}
+		default:
+			return false, err
+		}
 	}
-	if err := wizBoard(ctx, u, f, st); err != nil {
-		return false, err
-	}
-	if err := wizRepos(ctx, u, f, st); err != nil {
-		return false, err
-	}
-	if err := wizAgents(u, f, st); err != nil {
-		return false, err
-	}
-	if err := wizInterval(u, f, st); err != nil {
-		return false, err
-	}
-	return wizConfirm(u, st)
+	return applied, nil
+}
+
+// revisitFlags drops the flags that only suggest an answer, so going back to a
+// step shows the answer the user gave, not the original flag.
+func revisitFlags(f initFlags) initFlags {
+	f.platforms, f.claudePath, f.cursorPath = "", "", ""
+	f.board, f.repos, f.agents, f.interval = "", "", "", 0
+	f.replaceToken = false
+	return f
 }
 
 // ---- 1. AI platforms ----
@@ -242,6 +276,17 @@ func wizOnePlatform(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 
 func wizToken(ctx context.Context, e *Env, u *initUI, f initFlags, st *initState) error {
 	u.step(2, "Your GitHub token")
+	if st.tokenIsNew && !st.token.Empty() {
+		u.say("You already gave me a working token in this session.")
+		keep, err := u.yesNo("Keep using it?", true)
+		if err != nil {
+			return err
+		}
+		if keep {
+			return nil
+		}
+		st.token, st.tokenIsNew, st.gh = secrets.Secret{}, false, nil
+	}
 	stored, err := secrets.Read(st.p.RunnerTokenFile)
 	if err != nil && !errors.Is(err, secrets.ErrNotFound) {
 		return err
@@ -289,8 +334,11 @@ func wizToken(ctx context.Context, e *Env, u *initUI, f initFlags, st *initState
 		if isQuit(raw) {
 			return errQuit
 		}
+		if isBack(raw) {
+			return errBack
+		}
 		if !plausibleToken(raw) {
-			u.say("That doesn't look like a token (it should be one string, with no spaces). Type quit to stop.")
+			u.say("That doesn't look like a token (it should be one string, with no spaces). Type back or quit to leave.")
 			continue
 		}
 		gh := github.New(secrets.New(raw), e.GitHubBase, nil)
