@@ -237,6 +237,41 @@ func isKnownPlatform(n string) bool {
 	return false
 }
 
+// cursorMachine is the OS and home used to find the Cursor CLI.
+func cursorMachine(e *Env) platform.Host {
+	goos := e.GOOS
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	home := ""
+	if e.UserHome != nil {
+		home, _ = e.UserHome()
+	}
+	local := ""
+	if e.Getenv != nil {
+		local = e.Getenv("LOCALAPPDATA")
+	}
+	return platform.DetectHost(goos, runtime.GOARCH, home, local, nil)
+}
+
+func cursorRun(e *Env) (platform.Exec, []string) {
+	run := e.Exec
+	if run == nil {
+		run = platform.OSExec(os.TempDir())
+	}
+	return run, runenv.Scrubbed(e.Getenv, runenv.Options{})
+}
+
+func discoverCursor(ctx context.Context, e *Env) string {
+	run, env := cursorRun(e)
+	return platform.DiscoverCursor(ctx, run, cursorMachine(e), env)
+}
+
+func resolveCursorPath(ctx context.Context, e *Env, raw string) (string, error) {
+	run, env := cursorRun(e)
+	return platform.ResolveUserCursorPath(ctx, run, raw, cursorMachine(e), env)
+}
+
 // platformChecks runs the free login checks for one platform, with a scrubbed
 // environment.
 func platformChecks(ctx context.Context, e *Env, name string, pc config.PlatformConfig) []api.Check {
@@ -314,11 +349,24 @@ func checkFromFlags(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 			h.Platforms[name] = pc
 		}
 	}
-	for name, path := range map[string]string{"claude": f.claudePath, "cursor": f.cursorPath} {
-		if path != "" {
-			pc := h.Platforms[name]
-			pc.Path = path
-			h.Platforms[name] = pc
+	if f.claudePath != "" {
+		pc := h.Platforms["claude"]
+		pc.Path = f.claudePath
+		h.Platforms["claude"] = pc
+	}
+	if f.cursorPath != "" {
+		resolved, err := resolveCursorPath(ctx, e, f.cursorPath)
+		if err != nil {
+			return usageErr("--cursor-path: %v", err)
+		}
+		pc := h.Platforms["cursor"]
+		pc.Path = resolved
+		h.Platforms["cursor"] = pc
+	}
+	if pc, ok := h.Platforms["cursor"]; ok && pc.Enabled && pc.Path == "" {
+		if found := discoverCursor(ctx, e); found != "" {
+			pc.Path = found
+			h.Platforms["cursor"] = pc
 		}
 	}
 	if f.ackUnprotected != "" {

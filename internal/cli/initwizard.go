@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 
@@ -12,7 +11,6 @@ import (
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/config"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/github"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/platform"
-	"github.com/weblogiko/software-engineering-agentic-squad/internal/runenv"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/runner"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/secrets"
 )
@@ -126,6 +124,7 @@ func revisitFlags(f initFlags) initFlags {
 
 func wizPlatforms(ctx context.Context, e *Env, u *initUI, f initFlags, st *initState) error {
 	h := &st.newHost
+	machine := cursorMachine(e)
 	u.step(1, "Your AI tools")
 	u.say("The Squad does its work by driving an AI command-line tool that is already")
 	u.say("installed and logged in on this machine. Supported: %s.", strings.Join(config.KnownPlatforms, " and "))
@@ -133,7 +132,7 @@ func wizPlatforms(ctx context.Context, e *Env, u *initUI, f initFlags, st *initS
 	u.say("  claude  Claude Code. Log in first with:  claude auth login")
 	u.say("  cursor  Cursor's agent CLI. Needs the full path of the real binary,")
 	u.say("          because a `cursor-agent` found on PATH can be a different tool.")
-	u.say("          I'll look in Cursor's own install folder first.")
+	u.say("          I'll look in the %s install folder first, across the versions there.", machine.OSName())
 	u.say("")
 	u.say("List the ones you want to use, separated by commas. I'll check each one is")
 	u.say("installed and logged in; this costs nothing.")
@@ -191,6 +190,20 @@ func wizPlatforms(ctx context.Context, e *Env, u *initUI, f initFlags, st *initS
 	}
 }
 
+// looksLikeCursorPath reports whether an answer is a path rather than
+// "skip", "path", or a bare command name. A bare cursor-agent is not
+// accepted: that name on PATH can be a different tool.
+func looksLikeCursorPath(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 {
+		q := s[0]
+		if (q == '"' || q == '\'') && s[len(s)-1] == q {
+			s = strings.TrimSpace(s[1 : len(s)-1])
+		}
+	}
+	return s != "" && (strings.HasPrefix(s, "~") || strings.ContainsAny(s, `/\`))
+}
+
 // wizOnePlatform checks one platform, helping the user fix problems. It
 // returns false if the user chose to leave it out.
 func wizOnePlatform(ctx context.Context, e *Env, u *initUI, f initFlags, st *initState, name string) (bool, error) {
@@ -203,32 +216,49 @@ func wizOnePlatform(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 	case name == "cursor" && f.cursorPath != "":
 		pc.Path = f.cursorPath
 	}
+	var machine platform.Host
+	var run platform.Exec
+	var env []string
+	ask := name == "cursor" && pc.Path == ""
+	if name == "cursor" {
+		machine = cursorMachine(e)
+		run, env = cursorRun(e)
+		if pc.Path != "" {
+			if resolved, err := platform.ResolveUserCursorPath(ctx, run, pc.Path, machine, env); err == nil {
+				pc.Path = resolved
+			}
+		} else if found := platform.DiscoverCursor(ctx, run, machine, env); found != "" {
+			u.say("")
+			u.say("Found Cursor's own install at %s.", found)
+			pc.Path = found
+		}
+	}
 	askPath := func() error {
 		u.say("")
-		u.say("Where is the real Cursor CLI? Give its full path. Cursor installs it at")
-		u.say("  ~/.local/share/cursor-agent/versions/<version>/cursor-agent")
+		u.say("Where is the real Cursor CLI? Give its full path, or the folder of a version.")
+		u.say("On %s, Cursor installs it at", machine.OSName())
+		u.say("  %s", machine.CursorInstallHint())
 		u.say("Don't trust `cursor-agent` on PATH: another tool (such as Grok) can take that name.")
 		u.say("Check a path by running `<path> --version`: it should print a date version such as 2026.12.04-abc1234.")
-		p, err := u.line("Full path of the Cursor CLI", pc.Path)
-		if err != nil {
-			return err
+		for {
+			p, err := u.line("Full path of the Cursor CLI", pc.Path)
+			if err != nil {
+				return err
+			}
+			if p == "" {
+				u.say("I need a full path. Type back or quit to leave this step.")
+				continue
+			}
+			resolved, err := platform.ResolveUserCursorPath(ctx, run, p, machine, env)
+			if err != nil {
+				u.say("%s.", err.Error())
+				continue
+			}
+			pc.Path = resolved
+			return nil
 		}
-		pc.Path = p
-		return nil
 	}
-	if name == "cursor" && pc.Path == "" {
-		if home, err := e.UserHome(); err == nil {
-			run := e.Exec
-			if run == nil {
-				run = platform.OSExec(os.TempDir())
-			}
-			env := runenv.Scrubbed(e.Getenv, runenv.Options{})
-			if found := platform.DiscoverCursor(ctx, run, home, env); found != "" {
-				u.say("")
-				u.say("Found Cursor's own install at %s.", found)
-				pc.Path = found
-			}
-		}
+	if ask {
 		if err := askPath(); err != nil {
 			return false, err
 		}
@@ -249,7 +279,7 @@ func wizOnePlatform(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 		u.say("%s isn't ready. Fix the problem above in another window, then press Enter to check again.", name)
 		opts := "or type 'skip' to leave it out"
 		if name == "cursor" {
-			opts = "type 'path' to change the path, or 'skip' to leave it out"
+			opts = "paste a path to use that, type 'path' to be asked again, or 'skip' to leave it out"
 		}
 		ans, err := u.line("Press Enter to retry, "+opts, "")
 		if err != nil {
@@ -265,6 +295,15 @@ func wizOnePlatform(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 				if err := askPath(); err != nil {
 					return false, err
 				}
+			}
+		default:
+			if name == "cursor" && looksLikeCursorPath(ans) {
+				resolved, rerr := platform.ResolveUserCursorPath(ctx, run, ans, machine, env)
+				if rerr != nil {
+					u.say("%s.", rerr.Error())
+					continue
+				}
+				pc.Path = resolved
 			}
 		}
 	}
@@ -323,7 +362,7 @@ func wizToken(ctx context.Context, e *Env, u *initUI, f initFlags, st *initState
 	const attempts = 3
 	for i := 1; i <= attempts; i++ {
 		u.say("")
-		raw, err := e.ReadPassword("GitHub token (input is hidden) "+navHint+": ")
+		raw, err := e.ReadPassword("GitHub token (input is hidden) " + navHint + ": ")
 		if err != nil {
 			return err
 		}
