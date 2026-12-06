@@ -43,6 +43,14 @@ Phase: **design (grilling session)**. No code yet.
 | 31 | Hub and Runner always run on the same machine; Board/GitHub secrets are host-only (gh login or 0600 file read by the Runner only), never in the Hub's database; Hub shows secret status only | ADR 0003 |
 | 32 | Hub has two listeners: UI on the LAN (TLS, login) and Runner API on 127.0.0.1 only; Hub-Runner secret in its own file, separate from the Runner-only token file | ADR 0003 |
 | 33 | Runs restricted via each CLI's permission flags, scrubbed environment, and a per-platform sandbox-strength report in pre-flight; container sandboxing deferred | ADR 0006 |
+| 34 | Runner-facing Hub API and table list agreed; the Hub, not the Runner, decides whether a Run may start | [docs/hub-api.md](docs/hub-api.md) |
+| 35 | `squad init` is idempotent (re-running changes only what differs and never duplicates a job or column), installs the schedule last after every check passes, never deletes without `squad uninstall --purge`, and has a non-interactive mode; no dry-run flag | this file |
+| 36 | M1 Hub pages, all read-only plus login: Needs Human (landing), Activity, Costs, Health, Config with version history; editing and the schedule switch move to M2, but Pause (operator-only, audit-logged, checked at the start of each Sweep, does not stop Runs in flight) is in M1; Ticket, PR and log text is always rendered as escaped plain text | this file |
+| 37 | Prompt evaluation in M1 (`squad eval`, manual, not CI): fixed tasks per Stack on fixture repos with mechanical pass criteria, a generic-prompt baseline to test whether language-specific prompts help, and planted-defect PRs to measure Reviewer catch and false-alarm rates; every new Stack adds an eval set | this file |
+| 38 | M1 is split into M1a (spike and skeleton), M1b (Go implementation loop on Claude) and M1c (PM, PO, Python, Cursor, Costs, evals) | this file |
+| 39 | The Runner performs every GitHub and Board write; sandboxed Agents have no network and never hold a token | ADR 0002 (amendment), `docs/spike/m1a-findings.md` |
+| 40 | Cursor runs under a Runner-owned config directory (allowlist mode, sandbox, `readBoundary: workspace`); Linux and Pi testing deferred | ADR 0006 (amendment) |
+| 41 | `squad init` asks for the GitHub token (classic, `project` scope), verifies scopes and a Projects read, and stores it in a Runner-only `0600` file hidden from every Run | ADR 0002 (amendment) |
 
 ## Deferred
 
@@ -56,11 +64,15 @@ Phase: **design (grilling session)**. No code yet.
 
 ## Milestones
 
-### M1: Core loop (proposed)
-GitHub Board only (confirmed), AI platforms Claude and Cursor behind a Platform Adapter interface (Codex and Gemini in M1.5). Agents: PM (Triage and Card Runs), Product Owner, plus Implementation + Reviewer for Go and Python.
-The PM owns cards in To Do: it handles small cards itself, or creates child Tickets for the PO (and, from M2, the Architect). A human always decides when a card is Ready.
-Includes `squad init`, `squad sweep` (lock, pre-flight), Run Ledger, `needs-human`, PR Trail rules, parent/child links and blocked-by, and a minimal Hub (login, Run list, tokens and cost per Run).
-Excluded: Architect, QA, JIRA, Trello, other Stacks, Hub config editing.
+### M1: Core loop (split into three steps, each runs end to end)
+
+Common scope: GitHub Projects only; Claude and Cursor behind a Platform Adapter (Codex and Gemini in M1.5); human-only merges; Pause in the Hub; `squad eval` for Go and Python prompts.
+
+**M1a: Spike and skeleton.** Run Claude and Cursor headless and record output format, usage reporting, permission and sandbox flags; verify GitHub Projects v2 token scopes. Build the `squad` binary with idempotent `init` (schedule installed last), the Hub with login and TLS, the loopback Runner API and leases, and a Sweep that does pre-flight and fetch only. No LLM calls. Proves plumbing, Projects access and OS scheduling.
+
+**M1b: Implementation loop.** Implementation and Reviewer for Go on Claude: PR Trail with headers, deterministic routing, round cap, Run Ledger with heartbeats and abandonment, Needs Human, Activity and Health pages. A human writes the Ready card. Tests the riskiest idea: stateless Runs plus PR comments carry enough context.
+
+**M1c: Front half and breadth.** PM (Triage and Card Runs), Product Owner, parent/child tickets and blocked-by, Python Agents, the Cursor adapter, Costs page, and eval sets for both Stacks.
 
 ### M2: QA, Architect and more Stacks
 QA rounds 1 and 2, Architect (go/no-go gate on review requests and human comments), remaining Stacks, Hub config editing and schedule switch.
@@ -71,7 +83,7 @@ JIRA and Trello Board Adapters with Stage mapping.
 ## Open questions
 
 - M1 spike (first task): run Claude and Cursor headless; capture output format, token/usage reporting, permission and sandbox flags and how strong they are.
-- Hub API shape (endpoints for config, Run leases, heartbeats, events) and the database schema: to design at the start of M1.
+- Database column-level schema (the API and table list are agreed; see docs/hub-api.md): finalise at the start of M1.
 - Exact GitHub Projects GraphQL scopes and token types that work for Projects v2 writes: verify in the spike.
 - Per-Stack prompt content (Go, Python first) and the PM, PO and Reviewer prompts: write during M1.
 - Config script flow for `squad init`: the five inputs (AI platforms, repos, Agents, schedule, Board tool), pre-flight checks, Project column creation and mapping.

@@ -1,0 +1,548 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"reflect"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/api"
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/config"
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/github"
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/hub"
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/platform"
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/runenv"
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/runner"
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/schedule"
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/secrets"
+)
+
+// initFlags are the answers `squad init` can take without a terminal, for
+// scripts. On a terminal the wizard asks instead, and uses a flag only as the
+// suggested answer. A flag that is not given keeps whatever is already set up,
+// so running init again changes only what the user asks to change.
+type initFlags struct {
+	nonInteractive bool
+	platforms      string
+	claudePath     string
+	cursorPath     string
+	board          string
+	repos          string
+	agents         string
+	interval       int
+	ackUnprotected string
+	tokenStdin     bool
+	replaceToken   bool
+}
+
+// initUI reads answers and prints progress.
+type initUI struct {
+	e  *Env
+	in *bufio.Reader
+}
+
+func (u *initUI) say(format string, a ...any) { fmt.Fprintf(u.e.Stdout, format+"\n", a...) }
+
+func (u *initUI) line(question, def string) (string, error) {
+	if def != "" {
+		fmt.Fprintf(u.e.Stdout, "%s [%s]: ", question, def)
+	} else {
+		fmt.Fprintf(u.e.Stdout, "%s: ", question)
+	}
+	s, err := u.in.ReadString('\n')
+	if err != nil && s == "" {
+		return "", errors.New("no answer (end of input)")
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return def, nil
+	}
+	return s, nil
+}
+
+// initState is everything gathered and checked, ready to apply.
+type initState struct {
+	p          config.Paths
+	host       config.Config // as on disk
+	hostExists bool
+	newHost    config.Config // as wanted
+	store      *hub.Store
+	active     api.ConfigResponse
+	want       api.ConfigBody
+	token      secrets.Secret
+	tokenIsNew bool
+	gh         *github.Client
+	proj       github.Project
+}
+
+// runInit is `squad init`: it sets up this machine, and is safe to run again.
+// On a terminal it is a wizard. It checks everything first, makes only the
+// changes that are missing, and installs the schedule last, so a machine that
+// fails a check never starts running Sweeps.
+func runInit(ctx context.Context, e *Env, args []string) error {
+	var f initFlags
+	fs := newFlagSet("init", e)
+	fs.BoolVar(&f.nonInteractive, "non-interactive", false, "never prompt; take every answer from flags and stdin (for scripts)")
+	fs.StringVar(&f.platforms, "platforms", "", "AI platforms to use, comma separated (claude, cursor)")
+	fs.StringVar(&f.claudePath, "claude-path", "", "absolute path of the claude CLI (default: look it up on PATH)")
+	fs.StringVar(&f.cursorPath, "cursor-path", "", "absolute path of the real Cursor CLI (required for cursor)")
+	fs.StringVar(&f.board, "board", "", "GitHub Project as owner/number, for example acme/1")
+	fs.StringVar(&f.repos, "repos", "", "monitored repos, comma separated owner/name[:stack]")
+	fs.StringVar(&f.agents, "agents", "", "Agents to enable, comma separated (empty keeps the current list)")
+	fs.IntVar(&f.interval, "interval", 0, "minutes between Sweeps (default 30, minimum 2)")
+	fs.StringVar(&f.ackUnprotected, "ack-unprotected", "", "repos whose branch protection cannot be verified but you accept anyway")
+	fs.BoolVar(&f.tokenStdin, "token-stdin", false, "read the GitHub token from the first line of stdin")
+	fs.BoolVar(&f.replaceToken, "replace-token", false, "ask for a new GitHub token even if one is stored")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return usageErr("takes no arguments")
+	}
+	p, err := e.Paths()
+	if err != nil {
+		return err
+	}
+	if err := p.CheckSeparation(); err != nil {
+		return err
+	}
+	u := &initUI{e: e, in: bufio.NewReader(e.Stdin)}
+	wizard := !f.nonInteractive && !f.tokenStdin && e.IsTerminal != nil && e.IsTerminal()
+	if !wizard && !f.nonInteractive && !f.tokenStdin {
+		return usageErr("squad init is a guided setup and needs a terminal. To run it from a script, use --non-interactive with the flags (see --help) and --token-stdin")
+	}
+
+	st := &initState{p: p}
+	st.host, st.hostExists, err = config.Load(p.ConfigFile)
+	if err != nil {
+		return err
+	}
+	st.newHost = st.host
+	st.newHost.Platforms = map[string]config.PlatformConfig{}
+	for k, v := range st.host.Platforms {
+		st.newHost.Platforms[k] = v
+	}
+	st.newHost.Risk.AcknowledgedUnprotected = append([]string{}, st.host.Risk.AcknowledgedUnprotected...)
+
+	for _, d := range []string{p.Root, p.SecretsDir, p.DataDir, p.RunDir, p.LogsDir} {
+		if err := secrets.EnsureDir(d); err != nil {
+			return err
+		}
+	}
+	st.store, err = hub.Open(p.HubDB)
+	if err != nil {
+		return err
+	}
+	defer st.store.Close()
+	if st.active, err = st.store.ActiveConfig(); err != nil {
+		return err
+	}
+	st.want = cloneConfig(st.active.Body)
+
+	if wizard {
+		ok, err := runWizard(ctx, e, u, f, st)
+		if err != nil || !ok {
+			return err
+		}
+	} else if err := checkFromFlags(ctx, e, u, f, st); err != nil {
+		return err
+	}
+	return applyInit(ctx, e, u, st)
+}
+
+// ---- shared helpers ----
+
+func detail(d string) string {
+	if d == "" {
+		return ""
+	}
+	return ": " + oneLineText(d)
+}
+
+func oneLineText(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+	if len(s) > 200 {
+		s = s[:200] + "…"
+	}
+	return s
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, v := range strings.Split(s, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func isKnownPlatform(n string) bool {
+	for _, k := range config.KnownPlatforms {
+		if k == n {
+			return true
+		}
+	}
+	return false
+}
+
+// platformChecks runs the free login checks for one platform, with a scrubbed
+// environment.
+func platformChecks(ctx context.Context, e *Env, name string, pc config.PlatformConfig) []api.Check {
+	env := runenv.Scrubbed(e.Getenv, runenv.Options{})
+	run, lookPath := e.Exec, e.LookPath
+	if run == nil {
+		run = platform.OSExec(os.TempDir())
+	}
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	switch name {
+	case "claude":
+		return platform.Claude(ctx, run, lookPath, pc.Path, env)
+	case "cursor":
+		return platform.Cursor(ctx, run, pc.Path, env)
+	}
+	return nil
+}
+
+// checkToken says whether the GitHub token is accepted and has what it needs.
+func checkToken(ctx context.Context, gh *github.Client) (github.Viewer, error) {
+	viewer, err := gh.Viewer(ctx)
+	if err != nil {
+		return viewer, fmt.Errorf("the GitHub token was not accepted: %w", err)
+	}
+	switch {
+	case !viewer.HasScopeHeader:
+		return viewer, errors.New("fine-grained tokens are not supported in M1; create a classic token with the repo and project scopes")
+	case !viewer.HasScope("repo") || !viewer.HasScope("project"):
+		return viewer, fmt.Errorf("the token needs the repo and project scopes; it has: %s", strings.Join(viewer.Scopes, ", "))
+	}
+	return viewer, nil
+}
+
+func parseBoard(s string) (owner string, n int, err error) {
+	o, num, ok := strings.Cut(strings.TrimSpace(s), "/")
+	n, cerr := strconv.Atoi(num)
+	if !ok || cerr != nil || o == "" || n < 1 {
+		return "", 0, errors.New("a Project looks like owner/number, for example acme/1")
+	}
+	return o, n, nil
+}
+
+func parseRepos(s string) []api.RepoRef {
+	repos := []api.RepoRef{}
+	for _, r := range splitList(s) {
+		name, stack, _ := strings.Cut(r, ":")
+		repos = append(repos, api.RepoRef{FullName: name, Stack: stack})
+	}
+	return repos
+}
+
+// ---- the non-interactive path ----
+
+// checkFromFlags takes every answer from flags, checks everything and fails on
+// the first problem. Nothing is changed.
+func checkFromFlags(ctx context.Context, e *Env, u *initUI, f initFlags, st *initState) error {
+	h := &st.newHost
+	if f.interval != 0 {
+		h.Schedule.IntervalMinutes = f.interval
+	}
+	if f.platforms != "" {
+		for k := range h.Platforms {
+			pc := h.Platforms[k]
+			pc.Enabled = false
+			h.Platforms[k] = pc
+		}
+		for _, name := range splitList(f.platforms) {
+			if !isKnownPlatform(name) {
+				return usageErr("unknown platform %q (known: %s)", name, strings.Join(config.KnownPlatforms, ", "))
+			}
+			pc := h.Platforms[name]
+			pc.Enabled = true
+			h.Platforms[name] = pc
+		}
+	}
+	for name, path := range map[string]string{"claude": f.claudePath, "cursor": f.cursorPath} {
+		if path != "" {
+			pc := h.Platforms[name]
+			pc.Path = path
+			h.Platforms[name] = pc
+		}
+	}
+	if f.ackUnprotected != "" {
+		for _, r := range splitList(f.ackUnprotected) {
+			if !h.IsAcknowledged(r) {
+				h.Risk.AcknowledgedUnprotected = append(h.Risk.AcknowledgedUnprotected, r)
+			}
+		}
+	}
+	if err := h.Validate(); err != nil {
+		return usageErr("%v", err)
+	}
+
+	if f.board != "" {
+		owner, n, err := parseBoard(f.board)
+		if err != nil {
+			return usageErr("--board: %v", err)
+		}
+		if st.want.Board == nil || st.want.Board.Owner != owner || st.want.Board.Project != n {
+			st.want.Board = &api.BoardRef{Kind: api.BoardKindGitHubProjects, Owner: owner, Project: n, Columns: map[string]string{}}
+		}
+	}
+	if f.repos != "" {
+		st.want.Repos = parseRepos(f.repos)
+	}
+	if f.agents != "" {
+		st.want.EnabledAgents = splitList(f.agents)
+	}
+	if err := func() error { x := cloneConfig(st.want); x.Board = nil; return x.Validate() }(); err != nil {
+		return usageErr("%v", err)
+	}
+	if st.want.Board == nil {
+		return usageErr("a Board is required: pass --board owner/number")
+	}
+
+	u.say("Checking this machine:")
+	var problems []string
+	report := func(c api.Check) {
+		u.say("  [%s] %s%s", strings.ToUpper(c.Status), c.Name, detail(c.Detail))
+		if c.Status == api.CheckFail {
+			problems = append(problems, c.Name)
+		}
+	}
+	enabled := 0
+	for _, name := range config.KnownPlatforms {
+		if pc, ok := h.Platforms[name]; ok && pc.Enabled {
+			enabled++
+			for _, c := range platformChecks(ctx, e, name, pc) {
+				report(c)
+			}
+		}
+	}
+	if enabled == 0 {
+		return usageErr("enable at least one AI platform: --platforms claude,cursor")
+	}
+
+	if !f.replaceToken && !f.tokenStdin {
+		t, err := secrets.Read(st.p.RunnerTokenFile)
+		switch {
+		case err == nil:
+			st.token = t
+		case !errors.Is(err, secrets.ErrNotFound):
+			return err
+		}
+	}
+	if st.token.Reveal() == "" {
+		if !f.tokenStdin {
+			return usageErr("no GitHub token is stored; pass --token-stdin and send the token on stdin")
+		}
+		line, rerr := u.in.ReadString('\n')
+		if rerr != nil && line == "" {
+			return errors.New("--token-stdin: no token on stdin")
+		}
+		raw := strings.TrimSpace(line)
+		if !plausibleToken(raw) {
+			return errors.New("that does not look like a GitHub token")
+		}
+		st.token, st.tokenIsNew = secrets.New(raw), true
+	}
+	st.gh = github.New(st.token, e.GitHubBase, nil)
+	viewer, err := checkToken(ctx, st.gh)
+	if err != nil {
+		return err
+	}
+	u.say("  [OK] github: token: valid for %s; scopes repo and project", oneLineText(viewer.Login))
+
+	st.proj, err = st.gh.FindProject(ctx, st.want.Board.Owner, st.want.Board.Project)
+	if err != nil {
+		return fmt.Errorf("cannot read the Board (%s project %d): %w", st.want.Board.Owner, st.want.Board.Project, err)
+	}
+	u.say("  [OK] board: project: %s project %d is readable", oneLineText(st.proj.Owner), st.proj.Number)
+
+	for _, r := range st.want.Repos {
+		report(runner.CheckRepo(ctx, st.gh, st.newHost, r.FullName))
+	}
+	if len(st.want.Repos) == 0 {
+		u.say("  [WARN] repos: none are monitored yet; add some with --repos")
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%d check(s) failed, so nothing was installed: %s", len(problems), strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+func plausibleToken(raw string) bool {
+	return raw != "" && len(raw) <= 255 && !strings.ContainsAny(raw, " \t\r\n")
+}
+
+// ---- applying ----
+
+// applyInit makes every change that is still missing, then installs the
+// schedule last.
+func applyInit(ctx context.Context, e *Env, u *initUI, st *initState) error {
+	p := st.p
+	u.say("Setting up:")
+	if st.tokenIsNew {
+		if err := secrets.Write(p.RunnerTokenFile, st.token); err != nil {
+			return fmt.Errorf("save the GitHub token: %w", err)
+		}
+		u.say("  [done] GitHub token saved to %s (mode 0600; never shown, never sent to an AI)", p.RunnerTokenFile)
+	} else {
+		u.say("  [unchanged] GitHub token")
+	}
+
+	cols, created, err := ensureColumns(ctx, st.gh, st.proj)
+	if err != nil {
+		return err
+	}
+	if len(created) > 0 {
+		u.say("  [done] Board: added column(s) %s (existing cards keep their status)", strings.Join(created, ", "))
+	} else {
+		u.say("  [unchanged] Board columns")
+	}
+	st.want.Board.Columns = cols
+
+	if err := st.want.Validate(); err != nil {
+		return fmt.Errorf("the resulting Hub configuration is invalid: %w", err)
+	}
+	if !reflect.DeepEqual(normalise(st.want), normalise(st.active.Body)) {
+		v, err := st.store.AddConfigVersion(st.want, "host", "squad init")
+		if err != nil {
+			return err
+		}
+		u.say("  [done] Hub configuration: new version %d", v)
+	} else {
+		u.say("  [unchanged] Hub configuration (version %d)", st.active.Version)
+	}
+
+	if _, err := hub.EnsureRunnerSecret(p.HubRunnerSecretFile); err != nil {
+		return err
+	}
+	if changed, err := saveHost(p.ConfigFile, st.host, st.hostExists, st.newHost); err != nil {
+		return err
+	} else if changed {
+		u.say("  [done] Host configuration: %s", p.ConfigFile)
+	} else {
+		u.say("  [unchanged] Host configuration")
+	}
+
+	// The schedule goes in last.
+	var exe string
+	if e.Executable != nil {
+		exe, err = e.Executable()
+	} else {
+		exe, err = os.Executable()
+	}
+	if err != nil {
+		return fmt.Errorf("find the squad binary: %w", err)
+	}
+	home, err := e.UserHome()
+	if err != nil {
+		return err
+	}
+	goos := e.GOOS
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	uid := e.UID
+	if uid == 0 && goos == runtime.GOOS {
+		uid = os.Getuid()
+	}
+	cmd := e.ScheduleCmd
+	if cmd == nil {
+		cmd = schedule.OSCmd
+	}
+	res, err := schedule.Install(ctx, schedule.Spec{
+		Exe: exe, SquadHome: p.Root, LogsDir: p.LogsDir, IntervalMinutes: st.newHost.Schedule.IntervalMinutes,
+		Home: home, UID: uid, GOOS: goos,
+	}, cmd)
+	if err != nil {
+		return fmt.Errorf("install the schedule: %w", err)
+	}
+	state := "done"
+	if !res.Changed {
+		state = "unchanged"
+	}
+	u.say("  [%s] Schedule (%s): a Sweep every %d minutes", state, res.Method, st.newHost.Schedule.IntervalMinutes)
+	u.say("")
+	u.say("All set. Next steps:")
+	u.say("  1. squad user add <name>   create your login for the Hub")
+	u.say("  2. squad hub serve         start the Hub (it prints the address to open)")
+	u.say("The schedule will now run `squad sweep` every %d minutes.", st.newHost.Schedule.IntervalMinutes)
+	return nil
+}
+
+// ensureColumns maps every Stage to a Status column, adding the mandatory ones
+// that are missing. Existing columns are never changed or removed.
+func ensureColumns(ctx context.Context, gh *github.Client, proj github.Project) (map[string]string, []string, error) {
+	mapping, missing := github.ResolveColumns(api.MandatoryStages, proj.Columns)
+	var created []string
+	if len(missing) > 0 {
+		if proj.StatusFieldID == "" {
+			return nil, nil, errors.New("the Project has no Status field; add a single-select field named Status and run init again")
+		}
+		if _, err := gh.AddColumns(ctx, proj, missing); err != nil {
+			return nil, nil, fmt.Errorf("add Board columns: %w", err)
+		}
+		created = missing
+		again, err := gh.FindProject(ctx, proj.Owner, proj.Number)
+		if err != nil {
+			return nil, nil, err
+		}
+		proj = again
+		mapping, missing = github.ResolveColumns(api.MandatoryStages, proj.Columns)
+		if len(missing) > 0 {
+			return nil, nil, fmt.Errorf("the Board still lacks columns for: %s", strings.Join(missing, ", "))
+		}
+	}
+	opt, _ := github.ResolveColumns(api.OptionalStages, proj.Columns)
+	for k, v := range opt {
+		mapping[k] = v
+	}
+	return mapping, created, nil
+}
+
+func cloneConfig(c api.ConfigBody) api.ConfigBody {
+	b, _ := json.Marshal(c)
+	var out api.ConfigBody
+	_ = json.Unmarshal(b, &out)
+	return out
+}
+
+// normalise makes nil and empty lists compare equal.
+func normalise(c api.ConfigBody) api.ConfigBody {
+	c = cloneConfig(c)
+	if c.EnabledAgents == nil {
+		c.EnabledAgents = []string{}
+	}
+	if c.Repos == nil {
+		c.Repos = []api.RepoRef{}
+	}
+	return c
+}
+
+// saveHost writes the host config only if it differs from what is on disk.
+func saveHost(path string, old config.Config, existed bool, nu config.Config) (bool, error) {
+	a, _ := json.Marshal(old)
+	b, _ := json.Marshal(nu)
+	if existed && string(a) == string(b) {
+		return false, nil
+	}
+	if err := config.Save(path, nu); err != nil {
+		return false, err
+	}
+	return true, nil
+}

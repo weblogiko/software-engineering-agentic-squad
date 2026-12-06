@@ -1,0 +1,379 @@
+// Package githubtest is an in-memory fake of the parts of GitHub the Runner
+// uses, for tests. It reproduces the behaviours the M1a spike found, including
+// the hazard that updating a Status field without option ids regenerates every
+// id and clears the Status of every card.
+package githubtest
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+)
+
+// Option is a Status column.
+type Option struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Color       string `json:"color"`
+	Description string `json:"description"`
+}
+
+// Card is a Project item.
+type Card struct {
+	ID       string
+	Type     string
+	Repo     string
+	Number   int
+	Title    string
+	State    string
+	StatusID string
+}
+
+// Project is a Project v2.
+type Project struct {
+	ID       string
+	Owner    string
+	Number   int
+	Title    string
+	FieldID  string
+	Options  []Option
+	Cards    []Card
+	NoStatus bool
+}
+
+// Protection configures a repo's branch protection answer.
+type Protection struct {
+	// Mode: "none" (404), "classic", "forbidden" (403 upgrade), "ruleset".
+	Mode         string
+	Conversation bool
+}
+
+// Repo is a repository.
+type Repo struct {
+	FullName string
+	Branch   string
+	Push     bool
+	Admin    bool
+	Prot     Protection
+	PRs      []PR
+}
+
+// PR is an open pull request.
+type PR struct {
+	Number int
+	Title  string
+	Author string
+	Draft  bool
+}
+
+// Fake is the server state. Fields may be changed between requests.
+type Fake struct {
+	mu       sync.Mutex
+	Server   *httptest.Server
+	Token    string
+	Login    string
+	Scopes   *string // nil: no X-OAuth-Scopes header (fine-grained token)
+	Projects []*Project
+	Repos    map[string]*Repo
+	// Requests counts all requests; AuthSeen records distinct Authorization headers.
+	Requests int
+	// Mutations counts GraphQL mutations and non-GET REST calls: a read-only
+	// Sweep must leave this at zero.
+	Mutations int
+	AuthSeen  map[string]bool
+	idSeq     int
+}
+
+// New starts a fake accepting the token. Call Close when done.
+func New(token string) *Fake {
+	scopes := "repo, project, read:org"
+	f := &Fake{Token: token, Login: "squad-bot", Scopes: &scopes, Repos: map[string]*Repo{}, AuthSeen: map[string]bool{}}
+	f.Server = httptest.NewServer(http.HandlerFunc(f.handle))
+	return f
+}
+
+// Close stops the server.
+func (f *Fake) Close() { f.Server.Close() }
+
+// URL is the API base.
+func (f *Fake) URL() string { return f.Server.URL }
+
+func (f *Fake) nextID(prefix string) string {
+	f.idSeq++
+	return fmt.Sprintf("%s%06d", prefix, f.idSeq)
+}
+
+// AddProject creates a Project with GitHub's three default columns.
+func (f *Fake) AddProject(owner string, number int) *Project {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := &Project{ID: f.nextID("PVT_"), Owner: owner, Number: number, Title: "Board", FieldID: f.nextID("PVTSSF_")}
+	for _, n := range []string{"Todo", "In Progress", "Done"} {
+		p.Options = append(p.Options, Option{ID: f.nextID("opt"), Name: n, Color: "GRAY"})
+	}
+	f.Projects = append(f.Projects, p)
+	return p
+}
+
+// AddCard adds an item in the named column ("" for none).
+func (f *Fake) AddCard(p *Project, c Card, column string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c.ID = f.nextID("PVTI_")
+	for _, o := range p.Options {
+		if o.Name == column {
+			c.StatusID = o.ID
+		}
+	}
+	p.Cards = append(p.Cards, c)
+}
+
+// AddRepo adds a repository the token can push to.
+func (f *Fake) AddRepo(full string, prot Protection) *Repo {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r := &Repo{FullName: full, Branch: "main", Push: true, Admin: true, Prot: prot}
+	f.Repos[full] = r
+	return r
+}
+
+// Lock lets tests mutate state safely.
+func (f *Fake) Lock()   { f.mu.Lock() }
+func (f *Fake) Unlock() { f.mu.Unlock() }
+
+// ResetCounts zeroes the request and mutation counters after test setup.
+func (f *Fake) ResetCounts() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Requests, f.Mutations = 0, 0
+}
+
+// RequestCount returns the number of requests so far.
+func (f *Fake) RequestCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.Requests
+}
+
+func (f *Fake) handle(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Requests++
+	if r.Method != "GET" && r.URL.Path != "/graphql" {
+		f.Mutations++
+	}
+	auth := r.Header.Get("Authorization")
+	f.AuthSeen[auth] = true
+	if auth != "Bearer "+f.Token {
+		jsonOut(w, 401, map[string]any{"message": "Bad credentials"})
+		return
+	}
+	switch {
+	case r.URL.Path == "/user":
+		if f.Scopes != nil {
+			w.Header().Set("X-OAuth-Scopes", *f.Scopes)
+		}
+		jsonOut(w, 200, map[string]any{"login": f.Login})
+	case r.URL.Path == "/graphql":
+		f.graphql(w, r)
+	case strings.HasPrefix(r.URL.Path, "/repos/"):
+		f.repos(w, r)
+	default:
+		jsonOut(w, 404, map[string]any{"message": "Not Found"})
+	}
+}
+
+func jsonOut(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (f *Fake) repos(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/repos/")
+	parts := strings.Split(rest, "/")
+	if len(parts) < 2 {
+		jsonOut(w, 404, map[string]any{"message": "Not Found"})
+		return
+	}
+	full := parts[0] + "/" + parts[1]
+	repo := f.Repos[full]
+	if repo == nil {
+		jsonOut(w, 404, map[string]any{"message": "Not Found"})
+		return
+	}
+	tail := strings.Join(parts[2:], "/")
+	switch {
+	case tail == "":
+		jsonOut(w, 200, map[string]any{"full_name": repo.FullName, "default_branch": repo.Branch, "private": true, "archived": false,
+			"permissions": map[string]any{"push": repo.Push, "admin": repo.Admin}})
+	case tail == "branches/"+repo.Branch+"/protection":
+		switch repo.Prot.Mode {
+		case "classic":
+			jsonOut(w, 200, map[string]any{"required_conversation_resolution": map[string]any{"enabled": repo.Prot.Conversation}})
+		case "forbidden":
+			jsonOut(w, 403, map[string]any{"message": "Upgrade to GitHub Pro or make this repository public to enable this feature."})
+		default:
+			jsonOut(w, 404, map[string]any{"message": "Branch not protected"})
+		}
+	case tail == "rules/branches/"+repo.Branch:
+		switch repo.Prot.Mode {
+		case "ruleset":
+			jsonOut(w, 200, []any{map[string]any{"type": "pull_request", "parameters": map[string]any{"required_review_thread_resolution": repo.Prot.Conversation}}})
+		case "forbidden":
+			jsonOut(w, 403, map[string]any{"message": "Upgrade to GitHub Pro or make this repository public to enable this feature."})
+		default:
+			jsonOut(w, 200, []any{})
+		}
+	default:
+		jsonOut(w, 404, map[string]any{"message": "Not Found"})
+	}
+}
+
+func (f *Fake) graphql(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonOut(w, 400, map[string]any{"message": "bad json"})
+		return
+	}
+	if strings.HasPrefix(strings.TrimSpace(req.Query), "mutation") {
+		f.Mutations++
+	}
+	if f.Scopes != nil && !strings.Contains(*f.Scopes, "project") && (strings.Contains(req.Query, "repositoryOwner") || strings.Contains(req.Query, "ProjectV2")) {
+		jsonOut(w, 200, map[string]any{"errors": []any{map[string]any{"type": "INSUFFICIENT_SCOPES",
+			"message": "Your token has not been granted the required scopes to execute this query. The 'id' field requires one of the following scopes: ['read:project']"}}})
+		return
+	}
+	switch {
+	case strings.Contains(req.Query, "repositoryOwner"):
+		owner, _ := req.Variables["owner"].(string)
+		number := int(req.Variables["number"].(float64))
+		var found *Project
+		known := false
+		for _, p := range f.Projects {
+			if strings.EqualFold(p.Owner, owner) {
+				known = true
+				if p.Number == number {
+					found = p
+				}
+			}
+		}
+		if !known && owner != "orgwithnoprojects" {
+			jsonOut(w, 200, map[string]any{"data": map[string]any{"repositoryOwner": nil}})
+			return
+		}
+		var node any
+		if found != nil {
+			n := map[string]any{"id": found.ID, "number": found.Number, "title": found.Title, "closed": false, "field": nil}
+			if !found.NoStatus {
+				n["field"] = map[string]any{"id": found.FieldID, "options": found.Options}
+			}
+			node = n
+		}
+		jsonOut(w, 200, map[string]any{"data": map[string]any{"repositoryOwner": map[string]any{"login": owner, "projectV2": node}}})
+	case strings.Contains(req.Query, "updateProjectV2Field"):
+		fieldID, _ := req.Variables["field"].(string)
+		raw, _ := req.Variables["options"].([]any)
+		for _, p := range f.Projects {
+			if p.FieldID != fieldID {
+				continue
+			}
+			old := map[string]string{}
+			for _, o := range p.Options {
+				old[o.ID] = o.ID
+			}
+			var next []Option
+			regenerated := false
+			for _, ro := range raw {
+				m := ro.(map[string]any)
+				o := Option{Name: m["name"].(string), Color: str(m["color"]), Description: str(m["description"])}
+				if id, ok := m["id"].(string); ok && old[id] != "" {
+					o.ID = id
+				} else {
+					o.ID = f.nextID("opt")
+					regenerated = true
+				}
+				next = append(next, o)
+			}
+			// GitHub clears the Status of cards whose option id disappeared.
+			valid := map[string]bool{}
+			for _, o := range next {
+				valid[o.ID] = true
+			}
+			for i := range p.Cards {
+				if !valid[p.Cards[i].StatusID] {
+					p.Cards[i].StatusID = ""
+				}
+			}
+			_ = regenerated
+			p.Options = next
+			jsonOut(w, 200, map[string]any{"data": map[string]any{"updateProjectV2Field": map[string]any{"projectV2Field": map[string]any{"id": p.FieldID, "options": p.Options}}}})
+			return
+		}
+		jsonOut(w, 200, map[string]any{"errors": []any{map[string]any{"type": "NOT_FOUND", "message": "field not found"}}})
+	case strings.Contains(req.Query, "node(id: $project)"):
+		id, _ := req.Variables["project"].(string)
+		after, _ := req.Variables["after"].(string)
+		for _, p := range f.Projects {
+			if p.ID != id {
+				continue
+			}
+			start := 0
+			if after != "" {
+				fmt.Sscanf(after, "c%d", &start)
+			}
+			end := start + 100
+			if end > len(p.Cards) {
+				end = len(p.Cards)
+			}
+			nodes := []any{}
+			for _, c := range p.Cards[start:end] {
+				n := map[string]any{"id": c.ID, "type": c.Type, "updatedAt": "2026-12-01T10:00:00Z", "status": nil}
+				content := map[string]any{"title": c.Title}
+				if c.Type != "DRAFT_ISSUE" {
+					content["number"], content["state"] = c.Number, c.State
+					content["repository"] = map[string]any{"nameWithOwner": c.Repo}
+				}
+				n["content"] = content
+				for _, o := range p.Options {
+					if o.ID == c.StatusID && c.StatusID != "" {
+						n["status"] = map[string]any{"name": o.Name, "optionId": o.ID}
+					}
+				}
+				nodes = append(nodes, n)
+			}
+			jsonOut(w, 200, map[string]any{"data": map[string]any{"node": map[string]any{"items": map[string]any{
+				"pageInfo": map[string]any{"hasNextPage": end < len(p.Cards), "endCursor": fmt.Sprintf("c%d", end)}, "nodes": nodes}}}})
+			return
+		}
+		jsonOut(w, 200, map[string]any{"data": map[string]any{"node": nil}})
+	case strings.Contains(req.Query, "pullRequests"):
+		owner, _ := req.Variables["owner"].(string)
+		name, _ := req.Variables["name"].(string)
+		repo := f.Repos[owner+"/"+name]
+		if repo == nil {
+			jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": nil}})
+			return
+		}
+		nodes := []any{}
+		for _, p := range repo.PRs {
+			nodes = append(nodes, map[string]any{"number": p.Number, "title": p.Title, "isDraft": p.Draft, "updatedAt": "2026-12-02T10:00:00Z",
+				"headRefName": "feat/x", "headRefOid": "abc123", "reviewDecision": "", "author": map[string]any{"login": p.Author}})
+		}
+		jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequests": map[string]any{
+			"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}}}})
+	default:
+		jsonOut(w, 200, map[string]any{"errors": []any{map[string]any{"type": "UNKNOWN", "message": "unsupported query in fake"}}})
+	}
+}
+
+func str(v any) string {
+	s, _ := v.(string)
+	return s
+}

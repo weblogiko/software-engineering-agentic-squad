@@ -2,7 +2,7 @@
 
 A squad of AI agents that runs on your own machine, watches your project board and GitHub repositories, and carries work from a rough feature request through to a reviewed pull request. A human decides when work is ready and a human does every merge.
 
-> **Status: design phase. There is no code yet.** This README describes the system as designed. The design lives in [`CONTEXT.md`](CONTEXT.md) (glossary) and [`docs/adr/`](docs/adr/) (decisions). Commands shown under [Usage](#usage) are the intended interface, not something you can run today. Details about what each AI CLI reports (usage, permission flags, sandbox strength) are *unverified* assumptions.
+> **Status: early skeleton.** This README mostly describes the system as designed. What runs today is the Hub, `squad user`, `squad init` and `squad sweep`, where a Sweep does pre-flight and fetch only: it makes no LLM calls and writes nothing to GitHub. No agent runs yet. The [Usage](#usage) table says which commands exist. The design lives in [`CONTEXT.md`](CONTEXT.md) (glossary) and [`docs/adr/`](docs/adr/) (decisions). What the Claude and Cursor CLIs and GitHub Projects v2 actually do was checked in a spike: see [`docs/spike/m1a-findings.md`](docs/spike/m1a-findings.md). Codex and Gemini have not been checked.
 
 ## What it does
 
@@ -27,7 +27,7 @@ A central **Hub** (a web UI on your local network) shows agent activity, token a
 | **Runner** | Runs on a schedule. Fetches new input from boards and repos, triages it, and launches every agent run. Holds all external credentials. A stateless client of the Hub's API. |
 | **Hub** | A web server and UI, reachable only on the local network. Owns the only database (users, config, run history, costs). It never launches or directs agents. |
 
-The Hub and Runner always run on the same machine. The Hub has two listeners: the UI on the LAN (TLS, login), and an API for the Runner bound to `127.0.0.1` only. See [`docs/hub-api.md`](docs/hub-api.md) once it lands.
+The Hub and Runner always run on the same machine. The Hub has two listeners: the UI on the LAN (TLS, login), and an API for the Runner bound to `127.0.0.1` only. See [`docs/hub-api.md`](docs/hub-api.md).
 
 ### A Sweep
 
@@ -98,8 +98,8 @@ A no-go on an agent's comment is resolved with an explanation. On a **human's** 
 
 - **Humans merge.** Agents may create branches, push to feature branches, open PRs, comment and move cards. They never merge, never push to the default branch, never force-push and never touch repos that are not monitored. This is enforced by a scoped token and **branch protection**, not by prompts.
 - **New repos are gated.** A repo is `pending` until the pre-flight confirms the token can reach it and the default branch is protected. Where protection cannot be verified, the repo stays blocked unless the user explicitly acknowledges the risk on the host.
-- **Ticket and PR text is untrusted input.** Each run is launched with the platform's file and tool restrictions and a scrubbed environment. Secrets live outside any worktree. Pre-flight reports each platform's sandbox strength (strong, partial or none). The Hub renders ticket, PR and log text as escaped plain text only.
-- **Secrets stay on the host.** Board and GitHub credentials live in your `gh` login or a `0600` file that only the Runner reads. The Hub never stores them and only shows their status.
+- **Ticket and PR text is untrusted input.** Each run is launched with the platform's file and tool restrictions and a scrubbed environment. Cursor is only treated as strongly restricted under a Runner-owned config, and only on macOS so far; Linux and Raspberry Pi are untested. Secrets live outside any worktree. Pre-flight reports each platform's sandbox strength (strong, partial or none). The Hub renders ticket, PR and log text as escaped plain text only.
+- **Secrets stay on the host.** The GitHub token is a classic token with the `repo` and `project` scopes. `squad init` asks for it, checks it and stores it in a `0600` file that only the Runner reads. It is never put in a command line, a log, the Hub or any agent's environment, and every Run's deny-read list covers it. The Hub never stores it and only shows its status. The Runner performs every GitHub and board write, so sandboxed agents have no network and no token.
 - **Hub access.** Local network only, with TLS (self-signed by default), a user table (argon2id or bcrypt, rate-limited login) and two roles: `viewer` and `operator`. Users are created only by a CLI on the host. Operators can edit schedule, enabled agents, concurrency, budgets, monitored repos, mappings and models. Anything the Runner executes on the host (`setup_command`, `test_command`, executable paths, hooks, prompt overrides) is **host-only**, so a stolen login cannot become code execution.
 
 The reasoning is in [ADR 0002](docs/adr/0002-humans-merge-enforced-by-credentials.md), [0003](docs/adr/0003-hub-edits-config-but-not-commands.md) and [0006](docs/adr/0006-agent-runs-restricted-by-platform-flags.md).
@@ -113,39 +113,61 @@ The reasoning is in [ADR 0002](docs/adr/0002-humans-merge-enforced-by-credential
 
 ## Usage
 
-The intended interface is a single binary, `squad`:
+One binary, `squad`. Only the first five commands exist so far; the rest are the intended interface.
 
-| Command | Purpose |
-|---------|---------|
-| `squad init` | Configuration script. Safe to re-run. |
-| `squad sweep` | Run one Sweep. Normally invoked by the scheduler. |
-| `squad hub` | Run the Hub server. |
-| `squad user add\|passwd\|remove` | Manage Hub users (host only). |
-| `squad doctor` | Re-run the pre-flight checks. |
-| `squad eval` | Evaluate agent prompts against fixture repos. |
-| `squad uninstall [--purge]` | Remove the scheduled job; with `--purge`, also data and secrets. |
+| Command | Purpose | Exists |
+|---------|---------|--------|
+| `squad init` | Configuration script. Safe to re-run. | yes |
+| `squad sweep` | Run one Sweep (pre-flight and fetch only today). Normally invoked by the scheduler. | yes |
+| `squad hub serve` | Run the Hub server. | yes |
+| `squad user add\|passwd\|role\|remove\|list` | Manage Hub users (host only). | yes |
+| `squad version` | Print the version. | yes |
+| `squad doctor` | Re-run the pre-flight checks. | not yet |
+| `squad eval` | Evaluate agent prompts against fixture repos. | not yet |
+| `squad uninstall [--purge]` | Remove the scheduled job; with `--purge`, also data and secrets. | not yet |
 
-`squad init` asks for five things:
+`squad init` is a guided setup. Run it in a terminal and it asks, one question at a time, explaining what it needs and checking each answer straight away:
 
-1. Which AI platforms you have. It verifies each CLI is installed, logged in and responds to a real call.
-2. Which GitHub repos to monitor (can be skipped for now). Each declares its language, `setup_command` and `test_command`.
-3. Which agents to start with. Presets: **Solo dev** (default: Implementation and Reviewer), **Delivery team** (adds QA), **Full squad**. Dependencies are enforced and a cost warning is shown.
-4. How often to check. Default **30 minutes**, minimum 2.
-5. Which board tool you use.
+1. **AI tools**: which of Claude and Cursor you use. It checks each is installed and logged in, and tells you how to fix it if not. Cursor needs the full path of the real CLI.
+2. **GitHub token**: a classic token with the `repo` and `project` scopes. It shows where to create one, hides what you type, checks it, and stores it in a `0600` file.
+3. **Project board**: the GitHub Project as `owner/number`, read off its URL. It shows which columns it will add.
+4. **Repositories**: each as `owner/name`, with its main language. It checks your token can push and that the default branch is protected. If GitHub can't say (a free private repo), it explains the risk and asks whether you accept it on this machine.
+5. **Agents**: a preset (none yet, Solo dev, Delivery team, Full squad).
+6. **How often to check**: default **30 minutes**, minimum 2.
+7. **Review**: a summary of everything, then one confirmation.
 
-It then writes the config, generates the secrets and a self-signed certificate, creates or maps the board columns, and installs the schedule as an OS-native job (`launchd` on macOS, a `systemd` timer on Linux, `cron` as fallback). It is **idempotent**: re-running changes only what differs, never duplicates a job or column, and installs the schedule last, after every check passes. It never deletes anything.
+Nothing is changed on your machine or on GitHub until you confirm. It then adds any missing board columns, writes the Hub configuration and the host config, generates the Hub-Runner secret, and installs the schedule last (`launchd` on macOS, a `systemd` timer on Linux, `cron` as fallback). It is **idempotent**: run it again and each question suggests your current answer, only what differs is changed, and it never duplicates a job or column. It never deletes anything. There is no dry-run flag. The Hub creates its self-signed certificate the first time you run `squad hub serve`.
 
-Once running, open the Hub in a browser on your network. Its pages are **Needs Human** (the landing page), **Activity**, **Costs**, **Health** and **Config**. Operators can **pause** the squad from the Hub, which takes effect at the next Sweep and does not stop runs already in flight.
+For scripts there is a non-interactive form: `squad init --non-interactive --token-stdin` with `--platforms`, `--cursor-path`, `--board`, `--repos`, `--agents`, `--interval` and `--ack-unprotected` (see `squad init --help`). It runs the same checks and stops at the first failure. There is no flag that takes the token itself, so it never appears in a command line.
+
+A typical first run:
+
+```sh
+squad init                      # the guided setup
+squad user add <name>           # create a Hub login
+squad hub serve                 # start the Hub; the schedule runs `squad sweep`
+```
+
+State lives in `$SQUAD_HOME` (default `~/.squad`).
+
+Once running, open the Hub in a browser on your network. It is designed to have the pages **Needs Human** (the landing page), **Activity**, **Costs**, **Health** and **Config**; today it has the login and the Runner API. Operators can **pause** the squad from the Hub, which takes effect at the next Sweep and does not stop runs already in flight.
 
 ## Technology and requirements
 
 One **Go** binary with subcommands, an embedded server-rendered UI and SQLite (a pure-Go driver, no cgo). It targets macOS and Linux on arm64 and x64, including a **Raspberry Pi 4 (4GB or more)** with an SSD: concurrency is configurable, transcripts are files with retention, and the database stays small. Heavy build and test workloads are better on a stronger machine. See [ADR 0005](docs/adr/0005-go-single-binary.md).
 
-You need at least one supported AI CLI, logged in, and the GitHub CLI (`gh`) with access to the repos you want monitored.
+You need at least one supported AI CLI, logged in, and a classic GitHub token with the `repo` and `project` scopes that can reach the repos you want monitored. Building needs Go.
 
 ## Contributing
 
-The project is at the design stage, so the most useful contributions are about the design.
+The design is settled for the first milestone, so the most useful contributions are about the design and its gaps. To build and test:
+
+```sh
+go vet ./...
+go test -race ./...
+```
+
+Tests use fakes for GitHub, the Hub and the AI CLIs, so they need no network and no logins.
 
 - **Read first:** [`CONTEXT.md`](CONTEXT.md) defines the project's vocabulary (Runner, Hub, Sweep, Run, PR Trail, Stack and so on). Use those terms, and avoid the ones listed under `_Avoid_`.
 - **Decisions** that are hard to reverse, surprising without context, and the result of a real trade-off are recorded as short ADRs in [`docs/adr/`](docs/adr/), numbered sequentially. To change one, add a new ADR that supersedes it.
@@ -158,3 +180,7 @@ The project is at the design stage, so the most useful contributions are about t
 |------|---------|
 | [`CONTEXT.md`](CONTEXT.md) | Glossary of the project's terms |
 | [`docs/adr/`](docs/adr/) | Architecture decision records |
+| [`docs/hub-api.md`](docs/hub-api.md) | The Hub's Runner-facing API and tables |
+| [`docs/spike/m1a-findings.md`](docs/spike/m1a-findings.md) | What the Claude and Cursor CLIs and GitHub Projects v2 actually do |
+| [`docs/m1a-skeleton-notes.md`](docs/m1a-skeleton-notes.md) | Details the skeleton settled |
+| `cmd/squad`, `internal/` | The `squad` binary and its packages |
