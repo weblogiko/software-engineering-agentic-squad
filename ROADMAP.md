@@ -43,6 +43,7 @@ Phase: **design (grilling session)**. No code yet.
 | 31 | Hub and Runner always run on the same machine; Board/GitHub secrets are host-only (gh login or 0600 file read by the Runner only), never in the Hub's database; Hub shows secret status only | ADR 0003 |
 | 32 | Hub has two listeners: UI on the LAN (TLS, login) and Runner API on 127.0.0.1 only; Hub-Runner secret in its own file, separate from the Runner-only token file | ADR 0003 |
 | 33 | Runs restricted via each CLI's permission flags, scrubbed environment, and a per-platform sandbox-strength report in pre-flight; container sandboxing deferred | ADR 0006 |
+| 34 | Runner-facing Hub API and table list agreed; the Hub, not the Runner, decides whether a Run may start | [docs/hub-api.md](docs/hub-api.md) |
 
 ## Deferred
 
@@ -71,7 +72,7 @@ JIRA and Trello Board Adapters with Stage mapping.
 ## Open questions
 
 - M1 spike (first task): run Claude and Cursor headless; capture output format, token/usage reporting, permission and sandbox flags and how strong they are.
-- Hub API shape (endpoints for config, Run leases, heartbeats, events) and the database schema: to design at the start of M1.
+- Database column-level schema (the API and table list are agreed; see docs/hub-api.md): finalise at the start of M1.
 - Exact GitHub Projects GraphQL scopes and token types that work for Projects v2 writes: verify in the spike.
 - Per-Stack prompt content (Go, Python first) and the PM, PO and Reviewer prompts: write during M1.
 - Config script flow for `squad init`: the five inputs (AI platforms, repos, Agents, schedule, Board tool), pre-flight checks, Project column creation and mapping.
