@@ -144,7 +144,7 @@ func (s *Sweep) Run(ctx context.Context) (Result, error) {
 	}
 
 	// 5. Fetch.
-	sum, err := s.fetch(ctx, gh, cfg, board, activeRepos)
+	sum, items, err := s.fetch(ctx, gh, cfg, board, activeRepos)
 	res.Summary = sum
 	if err != nil {
 		finishStatus = "failed"
@@ -152,10 +152,10 @@ func (s *Sweep) Run(ctx context.Context) (Result, error) {
 	}
 	s.report(ctx, start.ID, sum)
 	if s.Workers != nil && s.Workers.For != nil {
-		ws := s.work(ctx, start.ID, gh, activeRepos, cfg.Repos)
+		ws := s.work(ctx, start.ID, gh, board, cfg, items, activeRepos)
 		res.Work = &ws
-		s.say("Worked on %d squad PR(s): %d review(s), %d revision(s), %d waiting, %d need a human, %d refused, %d failed.",
-			ws.Looked, ws.Reviews, ws.Revisions, ws.Waiting, ws.NeedsHuman, ws.Refused, ws.Failed)
+		s.say("Worked on %d squad PR(s): %d review(s), %d revision(s), %d waiting, %d need a human, %d refused, %d failed; started %d Agent(s) on Board Tickets.",
+			ws.Looked, ws.Reviews, ws.Revisions, ws.Waiting, ws.NeedsHuman, ws.Refused, ws.Failed, ws.Dispatched)
 	}
 	return res, nil
 }
@@ -405,7 +405,7 @@ func CheckRepo(ctx context.Context, gh *github.Client, host config.Config, full 
 }
 
 // fetch reads the Board and the open pull requests. It only reads.
-func (s *Sweep) fetch(ctx context.Context, gh *github.Client, cfg api.ConfigBody, board *github.Project, active []string) (Summary, error) {
+func (s *Sweep) fetch(ctx context.Context, gh *github.Client, cfg api.ConfigBody, board *github.Project, active []string) (Summary, []github.Item, error) {
 	sum := Summary{PerStage: map[string]int{}, OpenPRs: map[string]int{}, ActiveRepos: active}
 	stageOf := map[string]string{}
 	for st, col := range cfg.Board.Columns {
@@ -413,7 +413,7 @@ func (s *Sweep) fetch(ctx context.Context, gh *github.Client, cfg api.ConfigBody
 	}
 	items, more, err := gh.ListItems(ctx, board.ID, maxItems)
 	if err != nil {
-		return sum, err
+		return sum, nil, err
 	}
 	sum.BoardItems, sum.Truncated = len(items), more
 	for _, it := range items {
@@ -429,12 +429,12 @@ func (s *Sweep) fetch(ctx context.Context, gh *github.Client, cfg api.ConfigBody
 	for _, repo := range active {
 		prs, more, err := gh.OpenPRs(ctx, repo)
 		if err != nil {
-			return sum, fmt.Errorf("open PRs of %s: %w", repo, err)
+			return sum, items, fmt.Errorf("open PRs of %s: %w", repo, err)
 		}
 		sum.OpenPRs[repo] = len(prs)
 		sum.Truncated = sum.Truncated || more
 	}
-	return sum, nil
+	return sum, items, nil
 }
 
 func (s *Sweep) report(ctx context.Context, sweepID string, sum Summary) {
