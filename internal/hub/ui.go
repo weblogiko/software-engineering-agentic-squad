@@ -82,8 +82,8 @@ nav button{margin:0;background:#57606a}
 <tr><th>Runs in flight</th><td>{{.Health.RunningRuns}}</td></tr>
 <tr><th>Pause</th><td>{{if .Health.Paused}}PAUSED by {{.Health.PausedBy}} at {{fmtTime .Health.PausedAt}}{{else}}not paused{{end}}</td></tr></table>
 {{if eq .Role "operator"}}<form method="post" action="/pause"><input type="hidden" name="action" value="{{if .Health.Paused}}resume{{else}}pause{{end}}">
-<button type="submit">{{if .Health.Paused}}Resume Sweeps{{else}}Pause Sweeps{{end}}</button>
-<span class="muted">Pause stops new Sweeps from starting. Runs in flight are not stopped.</span></form>{{else}}<p class="muted">Only an Operator can pause or resume.</p>{{end}}
+<button type="submit">{{if .Health.Paused}}Resume{{else}}Pause{{end}}</button>
+<span class="muted">Pause stops new Sweeps and new Runs from starting. Runs in flight are not stopped.</span></form>{{else}}<p class="muted">Only an Operator can pause or resume.</p>{{end}}
 <h2>Latest pre-flight checks</h2>
 {{if .Health.Checks}}<p class="muted">Recorded {{fmtTime .Health.ChecksAt}}.</p><table><tr><th>Check</th><th>Status</th><th>Repo</th><th>Detail</th></tr>
 {{range .Health.Checks}}<tr><td>{{.Name}}</td><td>{{.Status}}</td><td>{{.Repo}}</td><td>{{.Detail}}</td></tr>{{end}}</table>

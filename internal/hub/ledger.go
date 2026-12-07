@@ -556,7 +556,18 @@ func (s *Store) AddEvent(actor string, e api.EventRequest) error {
 			return errors.New("event data larger than 8 KiB")
 		}
 	}
-	_, err := s.db.Exec(`INSERT INTO events(at, kind, actor, sweep_id, run_id, ticket, message, data) VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?)`,
-		s.now().Unix(), e.Kind, actor, e.SweepID, e.RunID, e.Ticket, e.Message, string(data))
-	return err
+	now := s.now().Unix()
+	if _, err := s.db.Exec(`INSERT INTO events(at, kind, actor, sweep_id, run_id, ticket, message, data) VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?)`,
+		now, e.Kind, actor, e.SweepID, e.RunID, e.Ticket, e.Message, string(data)); err != nil {
+		return err
+	}
+	if e.Kind == "pr.needs-human" || e.Kind == "ticket.needs-human" {
+		// The Runner repeats these on every Sweep for as long as a Ticket or PR
+		// waits for a person, so they would grow without bound. The Needs Human
+		// page only reads those newer than needsHumanKeep, so older ones go.
+		if _, err := s.db.Exec(`DELETE FROM events WHERE kind IN ('pr.needs-human', 'ticket.needs-human') AND at < ?`, now-int64(needsHumanKeep/time.Second)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

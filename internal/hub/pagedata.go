@@ -25,6 +25,11 @@ const (
 	needsHumanLimit = 100
 	configHistory   = 50
 	needsHumanGrace = 7 * 24 * time.Hour // window when no Sweep has finished yet
+	// needsHumanKeep is how long a needs-human event is kept, and how far back
+	// a Ticket that hit the retry cap stays listed. The Runner repeats the
+	// events every Sweep, so without it the events table grows with uptime and
+	// a Ticket a person finished by hand would stay on the page for good.
+	needsHumanKeep = 14 * 24 * time.Hour
 )
 
 // clip makes untrusted text one bounded line: whitespace collapsed, control
@@ -75,8 +80,10 @@ type NeedsHumanItem struct {
 // are repeated by the Runner on every Sweep, so they are folded to one row per
 // Ticket with first-seen, last-seen and a count. A flag is current while it
 // was seen since the latest finished Sweep started (or within 7 days if none
-// has finished). Tickets whose consecutive failed or abandoned Runs reached
-// the retry cap, with no Run in flight, are listed too.
+// has finished); "first seen" is therefore bounded by that window. Tickets
+// whose consecutive failed or abandoned Runs reached the retry cap, with no
+// Run in flight, are listed too, for needsHumanKeep after their last failure:
+// one a person then finished by hand ages out instead of staying for good.
 func (s *Store) NeedsHuman() ([]NeedsHumanItem, error) {
 	now := s.now().Unix()
 	cutoff := now - int64(needsHumanGrace/time.Second)
@@ -90,8 +97,8 @@ func (s *Store) NeedsHuman() ([]NeedsHumanItem, error) {
 	rows, err := s.db.Query(`SELECT e.ticket, min(e.at), max(e.at), count(*),
 			(SELECT message FROM events x WHERE x.kind IN ('pr.needs-human', 'ticket.needs-human') AND x.ticket = e.ticket ORDER BY x.id DESC LIMIT 1),
 			(SELECT kind FROM events x WHERE x.kind IN ('pr.needs-human', 'ticket.needs-human') AND x.ticket = e.ticket ORDER BY x.id DESC LIMIT 1)
-		FROM events e WHERE e.kind IN ('pr.needs-human', 'ticket.needs-human') AND e.ticket IS NOT NULL
-		GROUP BY e.ticket HAVING max(e.at) >= ? ORDER BY max(e.at) DESC, e.ticket LIMIT ?`, cutoff, needsHumanLimit)
+		FROM events e WHERE e.kind IN ('pr.needs-human', 'ticket.needs-human') AND e.ticket IS NOT NULL AND e.at >= ?
+		GROUP BY e.ticket ORDER BY max(e.at) DESC, e.ticket LIMIT ?`, cutoff, needsHumanLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +136,8 @@ func (s *Store) NeedsHuman() ([]NeedsHumanItem, error) {
 		WHERE r.status IN ('failed', 'abandoned')
 		  AND r.rowid > COALESCE((SELECT max(s.rowid) FROM runs s WHERE s.ticket = r.ticket AND s.status = 'succeeded'), 0)
 		  AND NOT EXISTS (SELECT 1 FROM runs b WHERE b.ticket = r.ticket AND b.status = 'running')
-		GROUP BY r.ticket HAVING count(*) >= ? ORDER BY max(r.started_at) DESC, r.ticket LIMIT ?`, limit, needsHumanLimit)
+		GROUP BY r.ticket HAVING count(*) >= ? AND max(r.started_at) >= ? ORDER BY max(r.started_at) DESC, r.ticket LIMIT ?`,
+		limit, now-int64(needsHumanKeep/time.Second), needsHumanLimit)
 	if err != nil {
 		return nil, err
 	}
