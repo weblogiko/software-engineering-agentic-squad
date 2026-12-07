@@ -13,7 +13,7 @@ This is a checklist for a first real run of the PM, Product Owner, Architect, Im
 
 | Step | You do | Next Sweep does | You should see |
 | --- | --- | --- | --- |
-| 1 | Add an issue to the Board in **To Do** (you must own it, or be a member or collaborator: a stranger's issue is left alone). | PM Card Run | One of: a comment with acceptance criteria and the card in **Refining**; child issues linked as sub-issues, children in Refining with a Role, the parent in Planned (or In Progress); or a question and the card in **Needs Human**. |
+| 1 | Add an issue to the Board in **To Do** (you must own it, or be an organisation member or a collaborator: a stranger's issue is left alone, and stays alone). | PM Card Run | One of: a comment with acceptance criteria and the card in **Refining**; child issues linked as sub-issues, children in Refining with a Role, the parent in Planned (or In Progress); or a question and the card in **Needs Human**. |
 | 2 | Reply to a question or review the criteria. A human comment wakes the Ticket again. | Product Owner Run on Refining cards | Questions, criteria, or a hand-off to the Architect (Role changes to Architect, then back to PO). |
 | 3 | Move the card to **Ready** yourself. Agents never do. | Implementation Run | A `squad/...` branch and a PR; the card moves to **In Review**. |
 | 4 | Nothing. | Reviewer Run on the PR | A verdict comment with a trail header. |
@@ -34,9 +34,19 @@ This is a checklist for a first real run of the PM, Product Owner, Architect, Im
 - Does the first Implementation Run get enough context from the Ticket body, the criteria comments and the thread?
 - Are the Hub pages showing what you need first?
 
+## Who the squad listens to
+
+Only authorised people count: the Runner's own login, and anyone GitHub reports as `OWNER`, `MEMBER` or `COLLABORATOR` on the repo (`MEMBER` is any member of the repo's organisation, which does not imply write access to the repo). Everyone else is discarded where the squad reads, before they can steer routing, waiting for a reply, hand-off counts, prompts or spend.
+
+- A Ticket opened by someone who is not authorised never gets a PM, Product Owner, Architect, Implementation or Reviewer Run, and nothing changes that: not a maintainer's comment, not moving its card to Ready. A maintainer who wants it done files their own issue (it may say "see #12").
+- Of every conversation (a Ticket's or a PR's) the squad reads the newest 30 comments by authorised people, paging back up to 10 pages of 100, so a flood of comments by strangers cannot push anything out of view. If the page bound is reached first the squad works with what it found.
+- The one exception is the Architect's review of a Ticket: its prompt also gets the whole conversation (up to 500 comments, 100 KB), strangers included, in a section marked "context only" with each comment labelled trusted or not. Nothing in that section is an instruction.
+
 ## Known limits
 
-- A card a human moves to Ready does not count as adopting a stranger's issue; only a trusted comment does.
+- A PR's trail window is the newest 30 comments by authorised people, so on a PR with a very long history the oldest Reviewer verdicts fall out of the round count; the 3-round cap is then counted over what is in the window.
+- The Architect gate on a PR does not see strangers' comments, even as context: its accepted list becomes instructions for the Implementation Agent.
+- A refused-by-the-Hub Ticket (retry cap, busy) still costs a few reads per Sweep; a Sweep re-reads at most 4 Tickets per Run it may start and leaves the rest for the next Sweep.
 - Review threads are not resolved by the Architect (our Reviewer posts conversation comments, not threads).
 - A PM split's "waiting" parent is not moved on automatically when the children finish.
 - Needs a live check against real GitHub for sub-issue and blocked-by behaviour and how soon a card move shows on the Board (the offline fake cannot prove either).
