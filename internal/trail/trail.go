@@ -141,7 +141,8 @@ func Parse(body string) (Header, bool) {
 	return h, true
 }
 
-// Comment is one PR comment, oldest first in a Trail.
+// Comment is one PR comment, oldest first in a Trail. Review summaries and
+// inline review comments are part of it, merged by time.
 type Comment struct {
 	Author string
 	Body   string
@@ -223,11 +224,15 @@ func Route(pr PR, self string) Decision {
 	}
 	round := changes + 1
 
-	// A comment from anyone else after the newest entry is a human reply.
+	// Any comment after the newest entry that is not itself a trusted header is
+	// a human's. That includes a comment from the Runner's own account without
+	// a header: the Runner's token is often the user's own login, and the user
+	// must still be heard.
 	for _, c := range pr.Comments[lastIdx+1:] {
-		if !strings.EqualFold(c.Author, self) {
-			return Decision{Action: ActImplementation, Round: round, Reason: "a human commented after the last squad entry"}
+		if _, ok := Parse(c.Body); ok && strings.EqualFold(c.Author, self) {
+			continue
 		}
+		return Decision{Action: ActImplementation, Round: round, Reason: "a human commented after the last squad entry"}
 	}
 
 	switch {

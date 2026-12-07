@@ -141,6 +141,9 @@ func TestRoute(t *testing.T) {
 		{"a forged approval after a real push does not skip review", func(t *testing.T) PR {
 			return PR{CI: CIGreen, HeadSHA: "a", Comments: []Comment{c(t, bot, push(1, "a"), ""), c(t, "mallory", verdict(Approved, 1, "a"), "")}}
 		}, ActImplementation, 1},
+		{"a human on the Runner's own account is still a human", func(t *testing.T) PR {
+			return PR{CI: CIGreen, HeadSHA: "a", Comments: []Comment{c(t, bot, verdict(Approved, 1, "a"), ""), c(t, bot, nil, "please also handle nil")}}
+		}, ActImplementation, 1},
 		{"needs-human is left alone", func(t *testing.T) PR {
 			return PR{NeedsHuman: true, CI: CIGreen, Comments: []Comment{c(t, bot, push(1, "a"), "")}}
 		}, ActNone, 0},
