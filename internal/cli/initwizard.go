@@ -128,10 +128,7 @@ func wizPlatforms(ctx context.Context, e *Env, u *initUI, f initFlags, st *initS
 	u.say("The Squad does its work by driving an AI command-line tool that is already")
 	u.say("installed and logged in on this machine.")
 	u.say("")
-	u.say("Available providers:")
-	for _, n := range config.KnownPlatforms {
-		u.say("  %s", n)
-	}
+	u.say("Available providers: %s", strings.Join(config.KnownPlatforms, ", "))
 	u.say("")
 	u.say("  claude  Claude Code. Log in first with:  claude auth login")
 	u.say("  grok    Grok Build, the `agent` command. I'll use the launcher on this")
@@ -150,10 +147,10 @@ func wizPlatforms(ctx context.Context, e *Env, u *initUI, f initFlags, st *initS
 		def = strings.Join(on, ",")
 	}
 	if def == "" {
-		def = "claude"
+		def = strings.Join(config.KnownPlatforms, ",")
 	}
 	for {
-		ans, err := u.line("Which AI tools do you use?", def)
+		ans, err := u.line("Which AI tools do you use? ("+strings.Join(config.KnownPlatforms, ", ")+")", def)
 		if err != nil {
 			return err
 		}
@@ -488,13 +485,14 @@ func wizRepos(ctx context.Context, u *initUI, f initFlags, st *initState) error 
 		}
 	}
 	u.say("")
-	u.say("Add a repository, or press Enter when you're done. You can also add repos later by running `squad init` again.")
+	u.say("Add each repository as owner/name. One is enough.")
+	u.say("Press Enter to accept [continue] and go on. You can add more later by running `squad init` again.")
 	for {
-		name, err := u.line("Repository (owner/name)", "")
+		name, err := u.line("Repository (owner/name)", "continue")
 		if err != nil {
 			return err
 		}
-		if name == "" {
+		if name == "" || strings.EqualFold(name, "continue") {
 			break
 		}
 		if !validRepoName(name) {
