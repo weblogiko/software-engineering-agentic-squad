@@ -105,6 +105,16 @@ type Item struct {
 	// BlockedBy lists the "owner/name#number" of issues that block this one and
 	// are still open.
 	BlockedBy []string
+	// Author is the login of whoever opened the issue and AuthorAssociation is
+	// GitHub's association for them. They ride on the Board read so that a
+	// Ticket opened by a stranger can be refused without another request.
+	Author, AuthorAssociation string
+}
+
+// AuthorTrusted reports whether the card's issue was opened by an authorised
+// author (the Runner's own login self, or OWNER, MEMBER or COLLABORATOR).
+func (it Item) AuthorTrusted(self string) bool {
+	return authorised(self, it.Author, it.AuthorAssociation)
 }
 
 const itemsQuery = `query($project: ID!, $after: String) {
@@ -112,7 +122,7 @@ const itemsQuery = `query($project: ID!, $after: String) {
     pageInfo { hasNextPage endCursor }
     nodes { id type updatedAt
       content {
-        ... on Issue { number title state repository { nameWithOwner }
+        ... on Issue { number title state repository { nameWithOwner } author { login } authorAssociation
           parent { number repository { nameWithOwner } }
           blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } } }
         ... on PullRequest { number title state repository { nameWithOwner } }
@@ -148,7 +158,11 @@ func (c *Client) ListItems(ctx context.Context, projectID string, max int) ([]It
 							Repository *struct {
 								NameWithOwner string `json:"nameWithOwner"`
 							} `json:"repository"`
-							Parent *struct {
+							Author *struct {
+								Login string `json:"login"`
+							} `json:"author"`
+							Association string `json:"authorAssociation"`
+							Parent      *struct {
 								Number     int `json:"number"`
 								Repository struct {
 									NameWithOwner string `json:"nameWithOwner"`
@@ -189,6 +203,10 @@ func (c *Client) ListItems(ctx context.Context, projectID string, max int) ([]It
 				if n.Content.Repository != nil {
 					it.Repo = n.Content.Repository.NameWithOwner
 				}
+				if n.Content.Author != nil {
+					it.Author = n.Content.Author.Login
+				}
+				it.AuthorAssociation = n.Content.Association
 			}
 			if n.Status != nil {
 				it.Status, it.StatusID = n.Status.Name, n.Status.OptionID

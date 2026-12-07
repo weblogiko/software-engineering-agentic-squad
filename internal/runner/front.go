@@ -62,7 +62,16 @@ func (s *Sweep) dispatchTickets(ctx context.Context, sweepID string, gh *github.
 	for _, r := range cfg.Repos {
 		stacks[r.FullName] = r.Stack
 	}
-	cands := candidatesFrom(items, cfg.Board.Columns, stacks, active)
+	// Tickets already in Needs Human are announced to the Hub every Sweep by
+	// work, ahead of any Run, so that this function being skipped does not
+	// drop them from the Hub's page.
+	self := s.selfLogin(ctx, gh)
+	if self == "" {
+		s.say("  [skip] Tickets: the Runner's GitHub login is unknown, so no Ticket's author can be checked")
+		return
+	}
+	cands := s.authoredByTheTrusted(candidatesFrom(items, cfg.Board.Columns, stacks, active), items, self)
+	s.readThreads(ctx, gh, cands, *started) // marks Tickets waiting for a human reply
 	plan := obviousPlan(cands)
 	accepted, rejected := dispatch.Validate(plan, dispatch.World{Candidates: cands, Enabled: cfg.EnabledAgents, ActiveRepos: active})
 	for _, r := range rejected {
@@ -79,12 +88,18 @@ func (s *Sweep) dispatchTickets(ctx context.Context, sweepID string, gh *github.
 		if ctx.Err() != nil || *started >= max {
 			return
 		}
-		if e.Agent == dispatch.AgentPM {
+		switch {
+		case e.Agent == dispatch.AgentPM:
 			s.dispatchPM(ctx, sweepID, gh, board, cfg, e, itemID[e.Ticket], active, started, sum)
 			continue
-		}
-		if !strings.HasPrefix(e.Agent, dispatch.ImplementationPrefix) {
-			continue // the PO and Architect have no Run yet
+		case e.Agent == dispatch.AgentPO:
+			s.dispatchPO(ctx, sweepID, gh, board, cfg, e, itemID[e.Ticket], started, sum)
+			continue
+		case e.Agent == dispatch.AgentArchitect:
+			s.dispatchArchitect(ctx, sweepID, gh, board, cfg, e, itemID[e.Ticket], started, sum)
+			continue
+		case !strings.HasPrefix(e.Agent, dispatch.ImplementationPrefix):
+			continue
 		}
 		repo := dispatch.RepoOf(e.Ticket)
 		impl, _, err := s.Workers.For(repo, stacks[repo], gh)
@@ -108,11 +123,8 @@ func (s *Sweep) dispatchTickets(ctx context.Context, sweepID string, gh *github.
 		if openBranches[repo][BranchFor(e.Ticket)] {
 			continue
 		}
-		n, _ := strconv.Atoi(e.Ticket[strings.LastIndex(e.Ticket, "#")+1:])
-		is, err := gh.Issue(ctx, repo, n)
-		if err != nil || !is.Open {
-			sum.Failed++
-			s.say("  [skip] %s: the Ticket cannot be read or is closed", e.Ticket)
+		ft, ok := s.freshTicket(ctx, gh, board, cfg, e, itemID[e.Ticket], sum)
+		if !ok {
 			continue
 		}
 		info, err := gh.Repo(ctx, repo)
@@ -120,8 +132,7 @@ func (s *Sweep) dispatchTickets(ctx context.Context, sweepID string, gh *github.
 			s.say("  [skip] %s: %s", repo, oneLine(err.Error()))
 			continue
 		}
-		t := Ticket{Key: e.Ticket, Title: is.Title, Body: is.Body}
-		status, stop, res := s.runFirst(ctx, sweepID, impl, e.Agent, repo, info.DefaultBranch, t)
+		status, stop, res := s.runFirst(ctx, sweepID, impl, e.Agent, repo, info.DefaultBranch, ft.Ticket, ft.Thread)
 		switch status {
 		case "":
 			if !stop {
@@ -147,13 +158,37 @@ func (s *Sweep) dispatchTickets(ctx context.Context, sweepID string, gh *github.
 	}
 }
 
+// authoredByTheTrusted drops the Tickets whose issue was opened by someone who
+// is not authorised (the Runner's own login, or OWNER, MEMBER or COLLABORATOR).
+// Such a Ticket gets no PM, PO, Architect or Implementation Run, ever, and no
+// comment changes that. The author rides on the Board read (github.Item), so
+// refusing one costs no request. Cards already in Needs Human are not
+// dispatched anyway and are kept here so that nothing else changes for them.
+func (s *Sweep) authoredByTheTrusted(cands []dispatch.Candidate, items []github.Item, self string) []dispatch.Candidate {
+	trusted := map[string]bool{}
+	for _, it := range items {
+		trusted[ticketRef(it)] = it.AuthorTrusted(self)
+	}
+	out := cands[:0:0]
+	for _, c := range cands {
+		if !trusted[c.Ref] {
+			if len(c.Allowed()) == 1 {
+				s.say("  [not dispatched] %s: the author is not trusted", c.Ref)
+			}
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 // runFirst is the first Implementation Run on a Ticket: no PR exists yet, so
 // the Runner opens one if the Agent changed anything.
-func (s *Sweep) runFirst(ctx context.Context, sweepID string, impl *Implementer, agent, repo, base string, t Ticket) (status string, stop bool, res ImplementResult) {
+func (s *Sweep) runFirst(ctx context.Context, sweepID string, impl *Implementer, agent, repo, base string, t Ticket, thread []ThreadComment) (status string, stop bool, res ImplementResult) {
 	status, stop = s.withRun(ctx, sweepID, t.Key, repo, agent, impl.Claude.Model, func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
 		var err error
 		res, err = impl.Implement(rctx, ImplementJob{
-			Repo: repo, Base: base, Ticket: t, Branch: BranchFor(t.Key), Round: 1, RunID: runID,
+			Repo: repo, Base: base, Ticket: t, Branch: BranchFor(t.Key), Round: 1, RunID: runID, Thread: thread,
 		})
 		if err != nil {
 			return failWith(res.Run, err), "", err
@@ -188,17 +223,16 @@ func (s *Sweep) dispatchPM(ctx context.Context, sweepID string, gh *github.Clien
 		return
 	}
 	repo := dispatch.RepoOf(e.Ticket)
-	n, _ := strconv.Atoi(e.Ticket[strings.LastIndex(e.Ticket, "#")+1:])
-	is, err := gh.Issue(ctx, repo, n)
-	if err != nil || !is.Open {
-		sum.Failed++
-		s.say("  [skip] %s: the Ticket cannot be read or is closed", e.Ticket)
+	ft, ok := s.freshTicket(ctx, gh, board, cfg, e, itemID, sum)
+	if !ok {
 		return
 	}
 	pm := s.Workers.PM(gh)
 	job := CardJob{
-		Ticket: Ticket{Key: e.Ticket, Title: is.Title, Body: is.Body},
-		Repos:  active, Board: *board, Columns: cfg.Board.Columns, ItemID: itemID,
+		Ticket: ft.Ticket, Thread: ft.Thread,
+		Repos: active, Board: *board, Columns: cfg.Board.Columns, ItemID: itemID,
+		// A child asked for the Architect would sit unserved without one.
+		ArchitectEnabled: s.architectOn(cfg),
 	}
 	var res CardResult
 	status, stop := s.withRun(ctx, sweepID, e.Ticket, repo, dispatch.AgentPM, pm.Claude.Model, func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
@@ -213,23 +247,6 @@ func (s *Sweep) dispatchPM(ctx context.Context, sweepID string, gh *github.Clien
 		}
 		return res.Run.Finish(), res.Decision, nil
 	})
-	switch status {
-	case "":
-		if !stop {
-			sum.Refused++
-		}
-	case api.RunSucceeded:
-		*started++
-		sum.Dispatched++
-	case api.RunCancelled:
-		*started++
-		sum.Cancelled++
-	default:
-		*started++
-		sum.Failed++
-	}
-	if stop {
-		s.say("  Not starting more Runs this Sweep.")
-		*started = s.maxRuns() // no further Runs this Sweep
-	}
+	s.ticketNeedsHuman(ctx, sweepID, e.Ticket, res.NeedsHuman)
+	s.count(status, stop, started, sum)
 }

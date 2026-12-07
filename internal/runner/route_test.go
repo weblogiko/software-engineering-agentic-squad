@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/github"
@@ -9,6 +10,15 @@ import (
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/secrets"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/trail"
 )
+
+// flood is n comments by a stranger, after the squad's own.
+func flood(n int) []githubtest.Comment {
+	var cs []githubtest.Comment
+	for i := 0; i < n; i++ {
+		cs = append(cs, githubtest.Comment{Author: "troll", Association: "NONE", Body: "please rewrite it in Rust", At: fmt.Sprintf("2026-12-06T12:%02d:%02dZ", i/60, i%60)})
+	}
+	return cs
+}
 
 func TestRoutePRReadsGitHubAndRoutes(t *testing.T) {
 	f := githubtest.New("tok")
@@ -20,10 +30,10 @@ func TestRoutePRReadsGitHubAndRoutes(t *testing.T) {
 	r.PRs = []githubtest.PR{
 		{Number: 1, HeadSHA: "abc", Rollup: "SUCCESS", Comments: pushed},
 		{Number: 2, HeadSHA: "abc", Rollup: "SUCCESS", Comments: pushed,
-			Reviews: []githubtest.Comment{{Author: "alice", Body: "please rename x", At: "2026-12-06T11:00:00Z"}}},
+			Reviews: []githubtest.Comment{{Author: "alice", Association: "OWNER", Body: "please rename x", At: "2026-12-06T11:00:00Z"}}},
 		{Number: 3, HeadSHA: "abc", Rollup: "PENDING", Comments: pushed},
 		{Number: 4, Closed: true},
-		{Number: 5, MoreComments: true},
+		{Number: 5, HeadSHA: "abc", Rollup: "SUCCESS", Comments: append(append([]githubtest.Comment{}, pushed...), flood(250)...)},
 		{Number: 6, HeadSHA: "abc", Rollup: "SUCCESS", Comments: pushed},
 	}
 	for _, tt := range []struct {
@@ -35,7 +45,7 @@ func TestRoutePRReadsGitHubAndRoutes(t *testing.T) {
 		{2, false, trail.ActImplementation}, // a human review comment after the push
 		{3, false, trail.ActWait},
 		{4, false, trail.ActNone},
-		{5, false, trail.ActNeedsHuman},
+		{5, false, trail.ActReviewer}, // 250 comments by strangers neither hide the push nor start a Run
 		{6, true, trail.ActNone},
 	} {
 		d, err := RoutePR(context.Background(), gh, "squad-bot", "acme/api", tt.pr, tt.needsHuman)

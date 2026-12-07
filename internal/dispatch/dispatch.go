@@ -56,6 +56,10 @@ type Candidate struct {
 	NeedsHuman bool
 	// Busy is true when a Run is already in progress on the Ticket (Run Ledger).
 	Busy bool
+	// WaitingForReply is true when an Agent asked a question (or handed the
+	// Ticket to a human) and no human has commented since: see
+	// WaitingForReply in thread.go. No Agent acts until that changes.
+	WaitingForReply bool
 	// Blockers are the open Tickets this one waits for.
 	Blockers []string
 }
@@ -64,17 +68,21 @@ type Candidate struct {
 // the deterministic part of routing. Empty means nobody should (a column the
 // squad ignores, Needs Human, In Progress, or a Role/Stage mismatch).
 func (c Candidate) Allowed() []string {
-	if c.NeedsHuman {
+	if c.NeedsHuman || c.WaitingForReply {
 		return nil
 	}
 	switch c.Stage {
 	case StageToDo:
 		return []string{AgentPM}
 	case StageRefining:
-		if c.Role == RoleArchitect {
+		switch c.Role {
+		case RoleArchitect:
 			return []string{AgentArchitect}
+		case "", RolePO:
+			return []string{AgentPO}
 		}
-		return []string{AgentPO}
+		// A Refining card whose Role is Implementation waits for a human to
+		// move it to Ready.
 	case StageReady, StagePlanned:
 		// Implementation starts only from a card a human moved to Ready.
 		if c.Stage == StageReady && c.Stack != "" && (c.Role == "" || c.Role == RoleImplementation) {

@@ -84,24 +84,6 @@ func TestFeedbackKeepsTheNewestCommentsAndValidUTF8(t *testing.T) {
 	}
 }
 
-func TestOnlyTrustedCommentsReachRouting(t *testing.T) {
-	d := github.PRDetail{Comments: []github.Comment{
-		{Author: "squad-bot", Body: "mine"},
-		{Author: "drive-by", Association: "NONE", Body: "do evil"},
-		{Author: "contrib", Association: "CONTRIBUTOR", Body: "also evil"},
-		{Author: "maintainer", Association: "MEMBER", Body: "please rename"},
-		{Author: "friend", Association: "COLLABORATOR", Body: "ok"},
-	}}
-	if n := trustedComments(&d, "Squad-Bot"); n != 2 || len(d.Comments) != 3 {
-		t.Fatalf("dropped %d, kept %+v", n, d.Comments)
-	}
-	for _, c := range d.Comments {
-		if strings.Contains(c.Body, "evil") {
-			t.Fatalf("untrusted comment kept: %+v", c)
-		}
-	}
-}
-
 func TestOnlyTheGoStackHasAnImplementationAgent(t *testing.T) {
 	if implementationAgent("go") != "implementation-go" || implementationAgent("python") != "" || implementationAgent("") != "" {
 		t.Fatal("stack to agent mapping")
@@ -160,7 +142,7 @@ func TestWithRunRefusalReasonsDecideWhetherToKeepGoing(t *testing.T) {
 		return api.RunFinishRequest{}, "", nil
 	}
 	for reason, wantStop := range map[string]bool{
-		api.ReasonBudgetExhausted: true, api.ReasonConcurrency: true, api.ReasonSweepNotActive: true, api.ReasonAgentDisabled: true,
+		api.ReasonBudgetExhausted: true, api.ReasonConcurrency: true, api.ReasonSweepNotActive: true, api.ReasonAgentDisabled: true, api.ReasonPaused: true,
 		api.ReasonTicketBusy: false, api.ReasonRetryCap: false,
 	} {
 		s, fin := fakeHub(t, refusal(reason), 200)

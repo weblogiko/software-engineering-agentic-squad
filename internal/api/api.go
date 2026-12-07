@@ -28,6 +28,9 @@ const (
 	ReasonBudgetExhausted = "budget-exhausted"
 	ReasonConcurrency     = "concurrency-limit"
 	ReasonSweepNotActive  = "sweep-not-active"
+	// ReasonPaused: an Operator paused the Hub after the Sweep began. No new Run
+	// starts; Runs already started continue (decision 36).
+	ReasonPaused = "paused"
 )
 
 // Error codes in an ErrorBody.

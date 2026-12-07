@@ -61,6 +61,7 @@ func (c *Client) CreateIssue(ctx context.Context, full string, in NewIssue) (Iss
 	if len(in.Body) > MaxBodyLen {
 		return Issue{}, fmt.Errorf("github: the issue body is over %d bytes", MaxBodyLen)
 	}
+	title, in.Body = Neutralise(title), Neutralise(in.Body)
 	resp, raw, err := c.do(ctx, http.MethodPost, "/repos/"+owner+"/"+name+"/issues", map[string]any{"title": title, "body": in.Body})
 	if err != nil {
 		return Issue{}, err

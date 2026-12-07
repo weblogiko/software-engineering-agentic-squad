@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"errors"
 
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/github"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/trail"
@@ -32,13 +31,11 @@ func TrailPR(d github.PRDetail, needsHuman bool) trail.PR {
 }
 
 // RoutePR reads one open PR and decides who acts next on it. self is the
-// Runner's GitHub login (Viewer.Login). It only reads. A PR whose trail is too
-// long to read in full goes to a human rather than being routed on part of it.
+// Runner's GitHub login (Viewer.Login). It only reads. The trail it routes on
+// is the newest 30 comments by the Runner and trusted humans.
 func RoutePR(ctx context.Context, gh *github.Client, self, repo string, number int, needsHuman bool) (trail.Decision, error) {
-	d, err := gh.PRDetail(ctx, repo, number)
+	d, err := gh.PRDetail(ctx, repo, number, self)
 	switch {
-	case errors.Is(err, github.ErrTooLong):
-		return trail.Decision{Action: trail.ActNeedsHuman, Reason: "the PR has too many comments to read in full; a human must look"}, nil
 	case err != nil:
 		return trail.Decision{}, err
 	case !d.Open:

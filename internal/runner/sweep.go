@@ -43,6 +43,13 @@ type Sweep struct {
 	// Workers, when set, lets the Sweep review and revise open squad PRs.
 	// Nil keeps the Sweep read-only.
 	Workers *Workers
+
+	viewer string // the Runner's GitHub login, read on first use (selfLogin)
+	// snap is the Board as last read this Sweep; a started Run invalidates it
+	// (boardNow). freshReads counts the Tickets re-read before a Run this
+	// Sweep (freshTicket).
+	snap       boardSnapshot
+	freshReads int
 }
 
 // Summary is what a Sweep fetched. It holds counts only: Ticket and PR text is
@@ -154,8 +161,8 @@ func (s *Sweep) Run(ctx context.Context) (Result, error) {
 	if s.Workers != nil && s.Workers.For != nil {
 		ws := s.work(ctx, start.ID, gh, board, cfg, items, activeRepos)
 		res.Work = &ws
-		s.say("Worked on %d squad PR(s): %d review(s), %d revision(s), %d waiting, %d need a human, %d refused, %d failed; started %d Agent(s) on Board Tickets.",
-			ws.Looked, ws.Reviews, ws.Revisions, ws.Waiting, ws.NeedsHuman, ws.Refused, ws.Failed, ws.Dispatched)
+		s.say("Worked on %d squad PR(s): %d review(s), %d revision(s), %d waiting, %d need a human, %d refused, %d failed, %d Architect gate(s); started %d Agent(s) on Board Tickets.",
+			ws.Looked, ws.Reviews, ws.Revisions, ws.Waiting, ws.NeedsHuman, ws.Refused, ws.Failed, ws.Gates, ws.Dispatched)
 	}
 	return res, nil
 }

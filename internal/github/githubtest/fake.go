@@ -67,9 +67,11 @@ type Repo struct {
 	Branch   string
 	Push     bool
 	Admin    bool
-	Prot     Protection
-	PRs      []PR
-	Issues   []Issue
+	// Public makes the repo report private=false (the default is private).
+	Public bool
+	Prot   Protection
+	PRs    []PR
+	Issues []Issue
 }
 
 // Issue is a Ticket's issue.
@@ -77,6 +79,10 @@ type Issue struct {
 	Number      int
 	Title, Body string
 	Closed      bool
+	// Author and Association (GitHub's author_association) say who opened the
+	// issue. Empty means the repo owner ("owner-user", OWNER), so that tests
+	// that do not care get a trusted Ticket; use "NONE" for a stranger.
+	Author, Association string
 	// Parent is "owner/name#n" of the parent issue; Blockers likewise.
 	Parent   string
 	Blockers []string
@@ -88,8 +94,10 @@ type Issue struct {
 // comment. At is RFC 3339.
 type Comment struct {
 	Author string
-	Body   string
-	At     string
+	// Association is GitHub's authorAssociation (OWNER, MEMBER, NONE...).
+	Association string
+	Body        string
+	At          string
 }
 
 // PR is an open pull request.
@@ -111,9 +119,6 @@ type PR struct {
 	Reviews  []Comment
 	// Threads are inline review threads, each a list of comments.
 	Threads [][]Comment
-	// MoreComments makes the fake report that the conversation has another
-	// page of comments.
-	MoreComments bool
 }
 
 // Fake is the server state. Fields may be changed between requests.
@@ -270,7 +275,7 @@ func (f *Fake) repos(w http.ResponseWriter, r *http.Request) {
 	tail := strings.Join(parts[2:], "/")
 	switch {
 	case tail == "":
-		jsonOut(w, 200, map[string]any{"full_name": repo.FullName, "default_branch": repo.Branch, "private": true, "archived": false,
+		jsonOut(w, 200, map[string]any{"full_name": repo.FullName, "default_branch": repo.Branch, "private": !repo.Public, "archived": false,
 			"permissions": map[string]any{"push": repo.Push, "admin": repo.Admin}})
 	case tail == "branches/"+repo.Branch+"/protection":
 		switch repo.Prot.Mode {
@@ -328,7 +333,7 @@ func (f *Fake) repos(w http.ResponseWriter, r *http.Request) {
 				n = p.Number + 1
 			}
 		}
-		repo.Issues = append(repo.Issues, Issue{Number: n, Title: in.Title, Body: in.Body})
+		repo.Issues = append(repo.Issues, Issue{Number: n, Title: in.Title, Body: in.Body, Author: f.Login, Association: "OWNER"})
 		jsonOut(w, 201, map[string]any{"node_id": IssueNodeID(full, n), "number": n})
 	case len(parts) == 4 && parts[2] == "issues" && r.Method == "GET":
 		n, _ := strconv.Atoi(parts[3])
@@ -338,11 +343,40 @@ func (f *Fake) repos(w http.ResponseWriter, r *http.Request) {
 				if is.Closed {
 					st = "closed"
 				}
-				jsonOut(w, 200, map[string]any{"node_id": IssueNodeID(full, n), "number": n, "title": is.Title, "body": is.Body, "state": st})
+				jsonOut(w, 200, map[string]any{"node_id": IssueNodeID(full, n), "number": n, "title": is.Title, "body": is.Body, "state": st,
+					"user": map[string]any{"login": orDefault(is.Author, "owner-user")}, "author_association": orDefault(is.Association, "OWNER")})
 				return
 			}
 		}
 		jsonOut(w, 404, map[string]any{"message": "Not Found"})
+	case len(parts) == 5 && parts[2] == "issues" && parts[4] == "comments" && r.Method == "GET":
+		n, _ := strconv.Atoi(parts[3])
+		var cs []Comment
+		for _, p := range repo.PRs {
+			if p.Number == n {
+				cs = p.Comments
+			}
+		}
+		for _, is := range repo.Issues {
+			if is.Number == n {
+				cs = is.Comments
+			}
+		}
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		per, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+		if page < 1 || per < 1 {
+			page, per = 1, 30
+		}
+		lo, hi := min((page-1)*per, len(cs)), min(page*per, len(cs))
+		out := []any{}
+		for _, c := range cs[lo:hi] {
+			var u any
+			if c.Author != "" {
+				u = map[string]any{"login": c.Author}
+			}
+			out = append(out, map[string]any{"user": u, "author_association": c.Association, "body": c.Body, "created_at": orDefault(c.At, "2026-12-02T10:00:00Z")})
+		}
+		jsonOut(w, 200, out)
 	case len(parts) == 5 && parts[2] == "issues" && parts[4] == "comments" && r.Method == "POST":
 		n, _ := strconv.Atoi(parts[3])
 		var in struct{ Body string }
@@ -406,6 +440,27 @@ func (f *Fake) graphql(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case strings.Contains(req.Query, "issue(number"):
+		owner, _ := req.Variables["owner"].(string)
+		name, _ := req.Variables["name"].(string)
+		number, _ := req.Variables["number"].(float64)
+		before, _ := req.Variables["before"].(string)
+		repo := f.Repos[owner+"/"+name]
+		if repo == nil {
+			jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": nil}})
+			return
+		}
+		for _, is := range repo.Issues {
+			if is.Number != int(number) {
+				continue
+			}
+			page, hasPrev, start := pageBack(is.Comments, before)
+			jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": map[string]any{"issue": map[string]any{"comments": map[string]any{
+				"pageInfo": map[string]any{"hasPreviousPage": hasPrev, "startCursor": start},
+				"nodes":    commentNodes(page, "createdAt")}}}}})
+			return
+		}
+		jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": map[string]any{"issue": nil}}})
 	case strings.Contains(req.Query, "addProjectV2ItemById"):
 		proj, _ := req.Variables["project"].(string)
 		content, _ := req.Variables["content"].(string)
@@ -599,6 +654,14 @@ func (f *Fake) graphql(w http.ResponseWriter, r *http.Request) {
 				if c.Type != "DRAFT_ISSUE" {
 					content["number"], content["state"] = c.Number, c.State
 					content["repository"] = map[string]any{"nameWithOwner": c.Repo}
+					if rp := f.Repos[c.Repo]; rp != nil {
+						for _, is := range rp.Issues {
+							if is.Number == c.Number {
+								content["author"] = map[string]any{"login": orDefault(is.Author, "owner-user")}
+								content["authorAssociation"] = orDefault(is.Association, "OWNER")
+							}
+						}
+					}
 					if c.Parent != "" {
 						pr, pn := splitRef(c.Parent)
 						content["parent"] = map[string]any{"number": pn, "repository": map[string]any{"nameWithOwner": pr}}
@@ -653,21 +716,39 @@ func (f *Fake) graphql(w http.ResponseWriter, r *http.Request) {
 			jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": nil}}})
 			return
 		}
-		nodes := func(cs []Comment, timeKey string) []any {
+		before, _ := req.Variables["before"].(string)
+		threadNodes := func(ths [][]Comment) []any {
 			out := []any{}
-			for _, c := range cs {
-				var a any
-				if c.Author != "" {
-					a = map[string]any{"login": c.Author}
-				}
-				out = append(out, map[string]any{"author": a, "body": c.Body, timeKey: c.At})
+			for _, th := range ths {
+				last, _, _ := pageBack(th, "")
+				out = append(out, map[string]any{"comments": map[string]any{"nodes": commentNodes(last, "createdAt")}})
 			}
 			return out
 		}
-		threads := []any{}
-		for _, th := range pr.Threads {
-			threads = append(threads, map[string]any{"comments": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes(th, "createdAt")}})
+		pageInfo := func(hasPrev bool, start string) map[string]any {
+			return map[string]any{"hasPreviousPage": hasPrev, "startCursor": start}
 		}
+		// Follow-up pages of one connection, as the Runner's backwards walk asks.
+		switch {
+		case strings.Contains(req.Query, "PRCommentsBefore"):
+			page, hp, st := pageBack(pr.Comments, before)
+			jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
+				"comments": map[string]any{"pageInfo": pageInfo(hp, st), "nodes": commentNodes(page, "createdAt")}}}}})
+			return
+		case strings.Contains(req.Query, "PRReviewsBefore"):
+			page, hp, st := pageBack(pr.Reviews, before)
+			jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
+				"reviews": map[string]any{"pageInfo": pageInfo(hp, st), "nodes": commentNodes(page, "submittedAt")}}}}})
+			return
+		case strings.Contains(req.Query, "PRThreadsBefore"):
+			page, hp, st := pageBack(pr.Threads, before)
+			jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
+				"reviewThreads": map[string]any{"pageInfo": pageInfo(hp, st), "nodes": threadNodes(page)}}}}})
+			return
+		}
+		cPage, cHP, cSt := pageBack(pr.Comments, "")
+		rPage, rHP, rSt := pageBack(pr.Reviews, "")
+		tPage, tHP, tSt := pageBack(pr.Threads, "")
 		state := "OPEN"
 		if pr.Closed {
 			state = "MERGED"
@@ -678,9 +759,9 @@ func (f *Fake) graphql(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
 			"state": state, "isDraft": pr.Draft, "headRefOid": pr.HeadSHA, "body": pr.Body,
-			"comments":      map[string]any{"pageInfo": map[string]any{"hasNextPage": pr.MoreComments}, "nodes": nodes(pr.Comments, "createdAt")},
-			"reviews":       map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes(pr.Reviews, "submittedAt")},
-			"reviewThreads": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": threads},
+			"comments":      map[string]any{"pageInfo": pageInfo(cHP, cSt), "nodes": commentNodes(cPage, "createdAt")},
+			"reviews":       map[string]any{"pageInfo": pageInfo(rHP, rSt), "nodes": commentNodes(rPage, "submittedAt")},
+			"reviewThreads": map[string]any{"pageInfo": pageInfo(tHP, tSt), "nodes": threadNodes(tPage)},
 			"commits":       map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"statusCheckRollup": rollup}}}},
 		}}}})
 	case strings.Contains(req.Query, "pullRequests"):
@@ -713,4 +794,30 @@ func orDefault(v, d string) string {
 		return d
 	}
 	return v
+}
+
+// pageBack returns the page of up to 100 items that ends before the cursor
+// (the end of the list when empty), as GraphQL's last/before does, and the
+// cursor of the page's first item.
+func pageBack[T any](items []T, before string) (page []T, hasPrev bool, start string) {
+	end := len(items)
+	if before != "" {
+		if _, err := fmt.Sscanf(before, "i%d", &end); err != nil || end > len(items) || end < 0 {
+			end = len(items)
+		}
+	}
+	st := max(0, end-100)
+	return items[st:end], st > 0, fmt.Sprintf("i%d", st)
+}
+
+func commentNodes(cs []Comment, timeKey string) []any {
+	out := []any{}
+	for _, c := range cs {
+		var a any
+		if c.Author != "" {
+			a = map[string]any{"login": c.Author}
+		}
+		out = append(out, map[string]any{"author": a, "authorAssociation": c.Association, "body": c.Body, timeKey: orDefault(c.At, "2026-12-02T10:00:00Z")})
+	}
+	return out
 }
