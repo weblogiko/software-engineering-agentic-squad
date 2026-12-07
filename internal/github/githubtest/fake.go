@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Option is a Status column.
@@ -78,6 +80,8 @@ type PR struct {
 	// Closed marks a PR that is not open (state MERGED).
 	Closed  bool
 	HeadSHA string
+	// Head and Base are the branches of a PR opened through the API.
+	Head, Base string
 	// Rollup is the head's statusCheckRollup state ("" for none).
 	Rollup   string
 	Comments []Comment
@@ -248,6 +252,42 @@ func (f *Fake) repos(w http.ResponseWriter, r *http.Request) {
 		default:
 			jsonOut(w, 200, []any{})
 		}
+	case tail == "pulls" && r.Method == "POST":
+		var in struct {
+			Title, Body, Head, Base string
+			Draft                   bool
+		}
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Title == "" || in.Head == "" || in.Base == "" {
+			jsonOut(w, 422, map[string]any{"message": "Validation Failed"})
+			return
+		}
+		n := len(repo.PRs) + 1
+		for _, p := range repo.PRs {
+			if p.Number >= n {
+				n = p.Number + 1
+			}
+			if p.Head == in.Head && !p.Closed {
+				jsonOut(w, 422, map[string]any{"message": "A pull request already exists for " + in.Head})
+				return
+			}
+		}
+		repo.PRs = append(repo.PRs, PR{Number: n, Title: in.Title, Author: f.Login, Draft: in.Draft, Head: in.Head, Base: in.Base})
+		jsonOut(w, 201, map[string]any{"number": n, "html_url": "https://github.test/" + full + "/pull/" + strconv.Itoa(n)})
+	case len(parts) == 5 && parts[2] == "issues" && parts[4] == "comments" && r.Method == "POST":
+		n, _ := strconv.Atoi(parts[3])
+		var in struct{ Body string }
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Body == "" {
+			jsonOut(w, 422, map[string]any{"message": "Validation Failed"})
+			return
+		}
+		for i := range repo.PRs {
+			if repo.PRs[i].Number == n {
+				repo.PRs[i].Comments = append(repo.PRs[i].Comments, Comment{Author: f.Login, Body: in.Body, At: time.Now().UTC().Format(time.RFC3339)})
+				jsonOut(w, 201, map[string]any{"id": 1})
+				return
+			}
+		}
+		jsonOut(w, 404, map[string]any{"message": "Not Found"})
 	default:
 		jsonOut(w, 404, map[string]any{"message": "Not Found"})
 	}

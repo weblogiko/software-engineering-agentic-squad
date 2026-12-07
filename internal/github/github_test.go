@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/github"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/github/githubtest"
@@ -349,5 +350,49 @@ func TestPRDetail(t *testing.T) {
 	r.PRs[0].MoreComments = true
 	if _, err := c.PRDetail(ctx, "acme/api", 7); !errors.Is(err, github.ErrTooLong) {
 		t.Errorf("a partial trail must not be returned as complete: %v", err)
+	}
+}
+
+func TestCreatePRAndComment(t *testing.T) {
+	f, c := setup(t)
+	r := f.AddRepo("acme/api", githubtest.Protection{Mode: "none"})
+
+	pr, err := c.CreatePR(ctx, "acme/api", github.NewPR{Title: "Add x", Body: "why", Head: "squad/x", Base: "main"})
+	if err != nil || pr.Number != 1 || !strings.HasSuffix(pr.URL, "/pull/1") {
+		t.Fatalf("%+v %v", pr, err)
+	}
+	if got := r.PRs[0]; got.Head != "squad/x" || got.Base != "main" || got.Author != "squad-bot" {
+		t.Fatalf("%+v", got)
+	}
+	// A second PR for the same branch is refused by GitHub; surface it.
+	if _, err := c.CreatePR(ctx, "acme/api", github.NewPR{Title: "again", Head: "squad/x", Base: "main"}); err == nil {
+		t.Fatal("duplicate PR accepted")
+	}
+	if _, err := c.CreatePR(ctx, "acme/api", github.NewPR{Title: "", Head: "h", Base: "main"}); err == nil {
+		t.Fatal("empty title accepted")
+	}
+	if _, err := c.CreatePR(ctx, "bad", github.NewPR{Title: "t", Head: "h", Base: "main"}); err == nil {
+		t.Fatal("bad repo accepted")
+	}
+
+	if err := c.Comment(ctx, "acme/api", 1, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.PRs[0].Comments; len(got) != 1 || got[0].Body != "hello" || got[0].Author != "squad-bot" {
+		t.Fatalf("%+v", got)
+	}
+	if err := c.Comment(ctx, "acme/api", 99, "x"); !errors.Is(err, github.ErrNotFound) {
+		t.Fatalf("unknown PR: %v", err)
+	}
+	if err := c.Comment(ctx, "acme/api", 1, "  "); err == nil {
+		t.Fatal("blank comment accepted")
+	}
+	big := strings.Repeat("é", github.MaxCommentLen) // two bytes each
+	if err := c.Comment(ctx, "acme/api", 1, big); err != nil {
+		t.Fatal(err)
+	}
+	last := r.PRs[0].Comments[1].Body
+	if len(last) > github.MaxCommentLen+20 || !utf8.ValidString(last) || !strings.HasSuffix(last, "[truncated]") {
+		t.Fatalf("clip: len %d valid=%v", len(last), utf8.ValidString(last))
 	}
 }
