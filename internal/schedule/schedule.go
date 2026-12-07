@@ -281,3 +281,145 @@ func installCron(ctx context.Context, s Spec, run Cmd) (Result, error) {
 	res.Changed = true
 	return res, nil
 }
+
+// ---- uninstall ----
+
+// Removal says what Uninstall took away.
+type Removal struct {
+	Method string // launchd, systemd or cron
+	Path   string // the file removed, if any
+}
+
+// Uninstall removes the job, whichever way Install put it there. It is
+// idempotent: with nothing installed it removes nothing and returns no error.
+// Only what squad created is touched; the rest of a crontab is left alone.
+func Uninstall(ctx context.Context, goos, home string, uid int, run Cmd) ([]Removal, error) {
+	if home == "" || !filepath.IsAbs(home) {
+		return nil, errors.New("schedule: the home directory must be absolute")
+	}
+	switch goos {
+	case "darwin":
+		return uninstallLaunchd(ctx, home, uid, run)
+	case "linux":
+		var all []Removal
+		if _, err := run(ctx, "", "systemctl", "--user", "--version"); err == nil {
+			r, err := uninstallSystemd(ctx, home, run)
+			if err != nil {
+				return r, err
+			}
+			all = append(all, r...)
+		}
+		// Install falls back to cron, and a machine may have changed method.
+		r, err := uninstallCron(ctx, run)
+		return append(all, r...), err
+	default:
+		return uninstallCron(ctx, run)
+	}
+}
+
+func removeFile(path string) (bool, error) {
+	if err := os.Remove(path); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func uninstallLaunchd(ctx context.Context, home string, uid int, run Cmd) ([]Removal, error) {
+	path := filepath.Join(home, "Library", "LaunchAgents", Label+".plist")
+	target := "gui/" + strconv.Itoa(uid) + "/" + Label
+	_, loadedErr := run(ctx, "", "launchctl", "print", target)
+	if loadedErr == nil {
+		if out, err := run(ctx, "", "launchctl", "bootout", target); err != nil {
+			return nil, fmt.Errorf("launchctl bootout: %v: %s", err, strings.TrimSpace(string(out)))
+		}
+	}
+	removed, err := removeFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if !removed && loadedErr != nil {
+		return nil, nil
+	}
+	return []Removal{{Method: "launchd", Path: path}}, nil
+}
+
+func uninstallSystemd(ctx context.Context, home string, run Cmd) ([]Removal, error) {
+	dir := filepath.Join(home, ".config", "systemd", "user")
+	timer := filepath.Join(dir, systemdUnit+".timer")
+	service := filepath.Join(dir, systemdUnit+".service")
+	_, enabledErr := run(ctx, "", "systemctl", "--user", "is-enabled", systemdUnit+".timer")
+	if enabledErr == nil {
+		_, _ = run(ctx, "", "systemctl", "--user", "disable", "--now", systemdUnit+".timer")
+	}
+	var got []Removal
+	for _, p := range []string{timer, service} {
+		ok, err := removeFile(p)
+		if err != nil {
+			return got, err
+		}
+		if ok {
+			got = append(got, Removal{Method: "systemd", Path: p})
+		}
+	}
+	if len(got) > 0 {
+		if out, err := run(ctx, "", "systemctl", "--user", "daemon-reload"); err != nil {
+			return got, fmt.Errorf("systemctl daemon-reload: %v: %s", err, strings.TrimSpace(string(out)))
+		}
+	} else if enabledErr == nil {
+		got = append(got, Removal{Method: "systemd"})
+	}
+	return got, nil
+}
+
+// stripCron drops the managed block from a crontab and reports whether there
+// was one.
+func stripCron(existing string) (string, bool) {
+	var out []string
+	skipping, found := false, false
+	for _, l := range strings.Split(strings.TrimRight(existing, "\n"), "\n") {
+		switch {
+		case l == cronBegin:
+			skipping, found = true, true
+		case l == cronEnd:
+			skipping = false
+		case !skipping:
+			out = append(out, l)
+		}
+	}
+	if !found {
+		return existing, false
+	}
+	rest := strings.TrimSpace(strings.Join(out, "\n"))
+	if rest == "" {
+		return "", true
+	}
+	return strings.Join(out, "\n") + "\n", true
+}
+
+func uninstallCron(ctx context.Context, run Cmd) ([]Removal, error) {
+	existing, err := run(ctx, "", "crontab", "-l")
+	if err != nil {
+		// No crontab, or no crontab command: nothing of ours to remove. Any
+		// other failure must stop us rather than risk the user's entries.
+		msg := strings.TrimSpace(string(existing))
+		if strings.HasPrefix(msg, "no crontab") || errors.Is(err, exec.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("crontab -l: %v: %s", err, msg)
+	}
+	rest, found := stripCron(string(existing))
+	if !found {
+		return nil, nil
+	}
+	if rest == "" {
+		if out, err := run(ctx, "", "crontab", "-r"); err != nil {
+			return nil, fmt.Errorf("crontab -r: %v: %s", err, strings.TrimSpace(string(out)))
+		}
+	} else if out, err := run(ctx, rest, "crontab", "-"); err != nil {
+		return nil, fmt.Errorf("crontab: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return []Removal{{Method: "cron"}}, nil
+}
