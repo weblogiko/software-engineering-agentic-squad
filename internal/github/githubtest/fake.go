@@ -32,6 +32,11 @@ type Card struct {
 	Title    string
 	State    string
 	StatusID string
+	// Role is the Role field's option name; Parent is "owner/name#n"; Blockers
+	// are "owner/name#n" of issues blocking this one.
+	Role     string
+	Parent   string
+	Blockers []string
 }
 
 // Project is a Project v2.
@@ -44,6 +49,9 @@ type Project struct {
 	Options  []Option
 	Cards    []Card
 	NoStatus bool
+	// RoleFieldID and RoleOptions are set once a Role field exists.
+	RoleFieldID string
+	RoleOptions []Option
 }
 
 // Protection configures a repo's branch protection answer.
@@ -69,6 +77,9 @@ type Issue struct {
 	Number      int
 	Title, Body string
 	Closed      bool
+	// Parent is "owner/name#n" of the parent issue; Blockers likewise.
+	Parent   string
+	Blockers []string
 }
 
 // Comment is a conversation comment, a review summary or an inline review
@@ -134,6 +145,21 @@ func (f *Fake) Close() { f.Server.Close() }
 
 // URL is the API base.
 func (f *Fake) URL() string { return f.Server.URL }
+
+// IssueNodeID is the GraphQL id the fake gives an issue.
+func IssueNodeID(full string, number int) string { return "I_" + full + "#" + strconv.Itoa(number) }
+
+// issueByNode finds the issue behind a node id.
+func (f *Fake) issueByNode(node string) (*Repo, *Issue) {
+	for _, r := range f.Repos {
+		for i := range r.Issues {
+			if IssueNodeID(r.FullName, r.Issues[i].Number) == node {
+				return r, &r.Issues[i]
+			}
+		}
+	}
+	return nil, nil
+}
 
 func (f *Fake) nextID(prefix string) string {
 	f.idSeq++
@@ -283,6 +309,25 @@ func (f *Fake) repos(w http.ResponseWriter, r *http.Request) {
 		}
 		repo.PRs = append(repo.PRs, PR{Number: n, Title: in.Title, Author: f.Login, Draft: in.Draft, Head: in.Head, Base: in.Base, Body: in.Body})
 		jsonOut(w, 201, map[string]any{"number": n, "html_url": "https://github.test/" + full + "/pull/" + strconv.Itoa(n)})
+	case tail == "issues" && r.Method == "POST":
+		var in struct{ Title, Body string }
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Title == "" {
+			jsonOut(w, 422, map[string]any{"message": "Validation Failed"})
+			return
+		}
+		n := 1
+		for _, is := range repo.Issues {
+			if is.Number >= n {
+				n = is.Number + 1
+			}
+		}
+		for _, p := range repo.PRs { // issues and PRs share one number space
+			if p.Number >= n {
+				n = p.Number + 1
+			}
+		}
+		repo.Issues = append(repo.Issues, Issue{Number: n, Title: in.Title, Body: in.Body})
+		jsonOut(w, 201, map[string]any{"node_id": IssueNodeID(full, n), "number": n})
 	case len(parts) == 4 && parts[2] == "issues" && r.Method == "GET":
 		n, _ := strconv.Atoi(parts[3])
 		for _, is := range repo.Issues {
@@ -291,7 +336,7 @@ func (f *Fake) repos(w http.ResponseWriter, r *http.Request) {
 				if is.Closed {
 					st = "closed"
 				}
-				jsonOut(w, 200, map[string]any{"number": n, "title": is.Title, "body": is.Body, "state": st})
+				jsonOut(w, 200, map[string]any{"node_id": IssueNodeID(full, n), "number": n, "title": is.Title, "body": is.Body, "state": st})
 				return
 			}
 		}
@@ -316,6 +361,24 @@ func (f *Fake) repos(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// splitRef splits "owner/name#n".
+func splitRef(ref string) (string, int) {
+	repo, num, _ := strings.Cut(ref, "#")
+	n, _ := strconv.Atoi(num)
+	return repo, n
+}
+
+// syncCards copies an issue's links onto the cards that show it.
+func (f *Fake) syncCards(full string, is *Issue) {
+	for _, p := range f.Projects {
+		for i := range p.Cards {
+			if p.Cards[i].Repo == full && p.Cards[i].Number == is.Number {
+				p.Cards[i].Parent, p.Cards[i].Blockers = is.Parent, is.Blockers
+			}
+		}
+	}
+}
+
 func (f *Fake) graphql(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Query     string         `json:"query"`
@@ -334,6 +397,108 @@ func (f *Fake) graphql(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case strings.Contains(req.Query, "addProjectV2ItemById"):
+		proj, _ := req.Variables["project"].(string)
+		content, _ := req.Variables["content"].(string)
+		repo, is := f.issueByNode(content)
+		for _, p := range f.Projects {
+			if p.ID != proj || is == nil {
+				continue
+			}
+			full := repo.FullName
+			for _, c := range p.Cards {
+				if c.Repo == full && c.Number == is.Number {
+					jsonOut(w, 200, map[string]any{"data": map[string]any{"addProjectV2ItemById": map[string]any{"item": map[string]any{"id": c.ID}}}})
+					return
+				}
+			}
+			c := Card{ID: f.nextID("PVTI_"), Type: "ISSUE", Repo: full, Number: is.Number, Title: is.Title, State: "OPEN", Parent: is.Parent, Blockers: is.Blockers}
+			p.Cards = append(p.Cards, c)
+			jsonOut(w, 200, map[string]any{"data": map[string]any{"addProjectV2ItemById": map[string]any{"item": map[string]any{"id": c.ID}}}})
+			return
+		}
+		jsonOut(w, 200, map[string]any{"errors": []any{map[string]any{"type": "NOT_FOUND", "message": "project or issue not found"}}})
+	case strings.Contains(req.Query, "updateProjectV2ItemFieldValue"):
+		proj, _ := req.Variables["project"].(string)
+		item, _ := req.Variables["item"].(string)
+		field, _ := req.Variables["field"].(string)
+		opt, _ := req.Variables["option"].(string)
+		for _, p := range f.Projects {
+			if p.ID != proj {
+				continue
+			}
+			for i := range p.Cards {
+				if p.Cards[i].ID != item {
+					continue
+				}
+				switch field {
+				case p.FieldID:
+					p.Cards[i].StatusID = opt
+				case p.RoleFieldID:
+					p.Cards[i].Role = ""
+					for _, o := range p.RoleOptions {
+						if o.ID == opt {
+							p.Cards[i].Role = o.Name
+						}
+					}
+				default:
+					jsonOut(w, 200, map[string]any{"errors": []any{map[string]any{"type": "NOT_FOUND", "message": "field not found"}}})
+					return
+				}
+				jsonOut(w, 200, map[string]any{"data": map[string]any{"updateProjectV2ItemFieldValue": map[string]any{"projectV2Item": map[string]any{"id": item}}}})
+				return
+			}
+		}
+		jsonOut(w, 200, map[string]any{"errors": []any{map[string]any{"type": "NOT_FOUND", "message": "item not found"}}})
+	case strings.Contains(req.Query, "createProjectV2Field"):
+		proj, _ := req.Variables["project"].(string)
+		name, _ := req.Variables["name"].(string)
+		raw, _ := req.Variables["options"].([]any)
+		for _, p := range f.Projects {
+			if p.ID != proj {
+				continue
+			}
+			if p.RoleFieldID != "" || name != "Role" {
+				jsonOut(w, 200, map[string]any{"errors": []any{map[string]any{"type": "UNPROCESSABLE", "message": "Name has already been taken"}}})
+				return
+			}
+			p.RoleFieldID = f.nextID("PVTSSF_")
+			for _, ro := range raw {
+				m := ro.(map[string]any)
+				p.RoleOptions = append(p.RoleOptions, Option{ID: f.nextID("opt"), Name: str(m["name"]), Color: str(m["color"])})
+			}
+			jsonOut(w, 200, map[string]any{"data": map[string]any{"createProjectV2Field": map[string]any{"projectV2Field": map[string]any{"id": p.RoleFieldID, "options": p.RoleOptions}}}})
+			return
+		}
+		jsonOut(w, 200, map[string]any{"errors": []any{map[string]any{"type": "NOT_FOUND", "message": "project not found"}}})
+	case strings.Contains(req.Query, "addSubIssue"):
+		parent, _ := req.Variables["parent"].(string)
+		child, _ := req.Variables["child"].(string)
+		pr, pi := f.issueByNode(parent)
+		cr, ci := f.issueByNode(child)
+		if pi == nil || ci == nil {
+			jsonOut(w, 200, map[string]any{"errors": []any{map[string]any{"type": "NOT_FOUND", "message": "issue not found"}}})
+			return
+		}
+		if ci.Parent != "" {
+			jsonOut(w, 200, map[string]any{"errors": []any{map[string]any{"type": "UNPROCESSABLE", "message": "Sub issue may only have one parent"}}})
+			return
+		}
+		ci.Parent = pr.FullName + "#" + strconv.Itoa(pi.Number)
+		f.syncCards(cr.FullName, ci)
+		jsonOut(w, 200, map[string]any{"data": map[string]any{"addSubIssue": map[string]any{"issue": map[string]any{"id": parent}}}})
+	case strings.Contains(req.Query, "addBlockedBy"):
+		issue, _ := req.Variables["issue"].(string)
+		blocker, _ := req.Variables["blocker"].(string)
+		ir, ii := f.issueByNode(issue)
+		br, bi := f.issueByNode(blocker)
+		if ii == nil || bi == nil {
+			jsonOut(w, 200, map[string]any{"errors": []any{map[string]any{"type": "NOT_FOUND", "message": "issue not found"}}})
+			return
+		}
+		ii.Blockers = append(ii.Blockers, br.FullName+"#"+strconv.Itoa(bi.Number))
+		f.syncCards(ir.FullName, ii)
+		jsonOut(w, 200, map[string]any{"data": map[string]any{"addBlockedBy": map[string]any{"issue": map[string]any{"id": issue}}}})
 	case strings.Contains(req.Query, "repositoryOwner"):
 		owner, _ := req.Variables["owner"].(string)
 		number := int(req.Variables["number"].(float64))
@@ -356,6 +521,9 @@ func (f *Fake) graphql(w http.ResponseWriter, r *http.Request) {
 			n := map[string]any{"id": found.ID, "number": found.Number, "title": found.Title, "closed": false, "field": nil}
 			if !found.NoStatus {
 				n["field"] = map[string]any{"id": found.FieldID, "options": found.Options}
+			}
+			if found.RoleFieldID != "" {
+				n["roleField"] = map[string]any{"id": found.RoleFieldID, "options": found.RoleOptions}
 			}
 			node = n
 		}
@@ -422,6 +590,27 @@ func (f *Fake) graphql(w http.ResponseWriter, r *http.Request) {
 				if c.Type != "DRAFT_ISSUE" {
 					content["number"], content["state"] = c.Number, c.State
 					content["repository"] = map[string]any{"nameWithOwner": c.Repo}
+					if c.Parent != "" {
+						pr, pn := splitRef(c.Parent)
+						content["parent"] = map[string]any{"number": pn, "repository": map[string]any{"nameWithOwner": pr}}
+					}
+					blk := []any{}
+					for _, b := range c.Blockers {
+						br, bn := splitRef(b)
+						st := "OPEN"
+						if rp := f.Repos[br]; rp != nil {
+							for _, is := range rp.Issues {
+								if is.Number == bn && is.Closed {
+									st = "CLOSED"
+								}
+							}
+						}
+						blk = append(blk, map[string]any{"number": bn, "state": st, "repository": map[string]any{"nameWithOwner": br}})
+					}
+					content["blockedBy"] = map[string]any{"nodes": blk}
+				}
+				if c.Role != "" {
+					n["role"] = map[string]any{"name": c.Role}
 				}
 				n["content"] = content
 				for _, o := range p.Options {

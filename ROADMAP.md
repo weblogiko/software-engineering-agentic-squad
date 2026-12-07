@@ -50,6 +50,8 @@ Phase: **design (grilling session)**. No code yet.
 | 38 | M1 is split into M1a (spike and skeleton), M1b (Go implementation loop on Claude) and M1c (PM, PO, Python, Cursor, Costs, evals) | this file |
 | 39 | The Runner performs every GitHub and Board write; sandboxed Agents have no network and never hold a token | ADR 0002 (amendment), `docs/spike/m1a-findings.md` |
 | 40 | Cursor runs under a Runner-owned config directory (allowlist mode, sandbox, `readBoundary: workspace`); Linux and Pi testing deferred | ADR 0006 (amendment) |
+| 41 | The front half (PM, Product Owner, Architect with the Reviewer-request gate) is built before the Ready-card stand-in; the loop test of "stateless Runs plus PR comments" waits until it feeds Ready cards | this file |
+| 42 | On GitHub, Ticket structure uses native primitives: sub-issues for parent/child, issue dependencies for blocked-by, and a single-select Project field `Role` (PO, Architect, Implementation); the Runner performs every write from an Agent's structured output | this file |
 | 41 | `squad init` asks for the GitHub token (classic, `project` scope), verifies scopes and a Projects read, and stores it in a Runner-only `0600` file hidden from every Run | ADR 0002 (amendment) |
 
 ## Deferred
