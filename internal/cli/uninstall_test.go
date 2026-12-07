@@ -88,15 +88,15 @@ func TestUninstallNeedsYesWithoutTerminal(t *testing.T) {
 }
 
 func TestUninstallWizardKeepData(t *testing.T) {
-	// schedule yes, purge no (keep data), delete binary yes, apply yes.
-	e, out, home, exe, cmds := uninstallEnv(t, "y\nn\ny\ny\n", true)
+	// data: keep, schedule yes, delete binary yes, apply yes.
+	e, out, home, exe, cmds := uninstallEnv(t, "keep\ny\ny\ny\n", true)
 	if c := Run(context.Background(), []string{"uninstall"}, e); c != 0 {
 		t.Fatalf("code %d: %s", c, out)
 	}
 	if exists(exe) || !exists(home) || !strings.Contains(strings.Join(*cmds, "\n"), "launchctl bootout") {
 		t.Errorf("exe %v home %v cmds %v\n%s", exists(exe), exists(home), *cmds, out)
 	}
-	for _, want := range []string{"Step 1 of 4", "Step 4 of 4", "Scheduled job", "(back, quit)"} {
+	for _, want := range []string{"Step 1 of 4", "Step 4 of 4", "Your data", "Keep the data in " + home + ", or remove it?", "(back, quit)"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q", want)
 		}
@@ -104,7 +104,7 @@ func TestUninstallWizardKeepData(t *testing.T) {
 }
 
 func TestUninstallWizardPurge(t *testing.T) {
-	// Defaults suggested by flags: --purge makes step 2 default to yes (Enter).
+	// --purge only changes the default of the data question, which is still asked.
 	e, out, home, exe, _ := uninstallEnv(t, "\n\n\ny\n", true)
 	if c := Run(context.Background(), []string{"uninstall", "--purge"}, e); c != 0 {
 		t.Fatalf("code %d: %s", c, out)
@@ -115,8 +115,8 @@ func TestUninstallWizardPurge(t *testing.T) {
 }
 
 func TestUninstallWizardKeepScheduleKeepsBinary(t *testing.T) {
-	// schedule no, purge yes, (binary step is skipped), apply yes.
-	e, out, home, exe, cmds := uninstallEnv(t, "n\ny\ny\n", true)
+	// data: remove, schedule no, (binary step is skipped), apply yes.
+	e, out, home, exe, cmds := uninstallEnv(t, "remove\nn\ny\n", true)
 	if c := Run(context.Background(), []string{"uninstall"}, e); c != 0 {
 		t.Fatalf("code %d: %s", c, out)
 	}
@@ -127,9 +127,9 @@ func TestUninstallWizardKeepScheduleKeepsBinary(t *testing.T) {
 
 func TestUninstallWizardBackQuitAndDecline(t *testing.T) {
 	for name, in := range map[string]string{
-		"decline at review": "y\ny\ny\nn\n",
+		"decline at review": "keep\ny\ny\nn\n",
 		"quit at once":      "quit\n",
-		"quit later":        "y\nn\nquit\n",
+		"quit later":        "keep\ny\nquit\n",
 	} {
 		e, out, home, exe, cmds := uninstallEnv(t, in, true)
 		if c := Run(context.Background(), []string{"uninstall"}, e); c != 0 {
@@ -139,8 +139,8 @@ func TestUninstallWizardBackQuitAndDecline(t *testing.T) {
 			t.Errorf("%s: changed something: %s", name, out)
 		}
 	}
-	// back from step 2 returns to step 1, so the answers shift by one.
-	e, out, home, exe, _ := uninstallEnv(t, "y\nback\ny\nn\ny\ny\n", true)
+	// back from step 2 returns to step 1.
+	e, out, home, exe, _ := uninstallEnv(t, "keep\nback\nkeep\ny\ny\ny\n", true)
 	if c := Run(context.Background(), []string{"uninstall"}, e); c != 0 || exists(exe) || !exists(home) {
 		t.Fatalf("code %d exe %v home %v\n%s", c, exists(exe), exists(home), out)
 	}
@@ -201,5 +201,20 @@ func TestUninstallHelpPrintsUsage(t *testing.T) {
 	e, out, _, _, _ := uninstallEnv(t, "", false)
 	if c := Run(context.Background(), []string{"uninstall", "--help"}, e); c != 0 || !strings.Contains(out.String(), "usage: squad uninstall") {
 		t.Fatalf("code %d: %s", c, out)
+	}
+}
+
+func TestUninstallWizardAsksKeepOrRemoveFirst(t *testing.T) {
+	// An unknown answer is asked again; the question never talks about purge.
+	e, out, home, _, _ := uninstallEnv(t, "maybe\nremove\ny\ny\ny\n", true)
+	if c := Run(context.Background(), []string{"uninstall"}, e); c != 0 || exists(home) {
+		t.Fatalf("code %d home %v\n%s", c, exists(home), out)
+	}
+	o := out.String()
+	if !strings.Contains(o, "Please answer keep or remove") || strings.Contains(strings.ToLower(o), "purge") {
+		t.Errorf("unexpected output:\n%s", o)
+	}
+	if i, j := strings.Index(o, "Step 1 of 4: Your data"), strings.Index(o, "Step 2 of 4: Scheduled job"); i < 0 || j < i {
+		t.Errorf("data must be the first step:\n%s", o)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/config"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/schedule"
@@ -110,8 +111,41 @@ func uninstallWizard(u *initUI, p config.Paths, userHome string, purgeFlag, keep
 	purgeErr := checkPurgeable(p, userHome)
 	purgeDef, binaryDef := purgeFlag, !keepBinaryFlag
 	steps := []func() error{
+		func() error { // 1. the data
+			u.uninstallStep(1, "Your data")
+			u.say("The squad home holds your configuration, the Hub database and users, the logs")
+			u.say("and your secrets (the GitHub token): %s", p.Root)
+			u.say("")
+			if purgeErr != nil {
+				u.say("It will be kept: %v.", purgeErr)
+				plan.purge = false
+				return nil
+			}
+			u.say("Keep it if you may set squad up again: `squad init` will find your answers.")
+			u.say("Removing it cannot be undone.")
+			u.say("")
+			def := "keep"
+			if purgeDef {
+				def = "remove"
+			}
+			for {
+				ans, err := u.line(fmt.Sprintf("Keep the data in %s, or remove it? (keep/remove)", p.Root), def)
+				if err != nil {
+					return err
+				}
+				switch strings.ToLower(ans) {
+				case "keep", "k":
+					plan.purge, purgeDef = false, false
+					return nil
+				case "remove", "r":
+					plan.purge, purgeDef = true, true
+					return nil
+				}
+				u.say("Please answer keep or remove (or back, or quit).")
+			}
+		},
 		func() error { // 1. the schedule
-			u.uninstallStep(1, "Scheduled job")
+			u.uninstallStep(2, "Scheduled job")
 			u.say("`squad init` installed a job that runs `squad sweep` on a timer (a launchd agent,")
 			u.say("a systemd timer or a cron entry, whichever your system uses). Removing it stops")
 			u.say("all Sweeps. Other entries in your crontab are left alone.")
@@ -124,27 +158,6 @@ func uninstallWizard(u *initUI, p config.Paths, userHome string, purgeFlag, keep
 			if !ok {
 				u.say("The job will stay, so the binary stays too: the job runs it.")
 			}
-			return nil
-		},
-		func() error { // 2. the data
-			u.uninstallStep(2, "Your data")
-			u.say("The squad home holds your configuration, the Hub database and users, the logs")
-			u.say("and your secrets (the GitHub token): %s", p.Root)
-			u.say("")
-			if purgeErr != nil {
-				u.say("It will be kept: %v.", purgeErr)
-				plan.purge = false
-				return nil
-			}
-			u.say("Keep it if you may set squad up again: `squad init` will find your answers.")
-			u.say("Delete it for a clean slate. Deleting cannot be undone.")
-			u.say("")
-			ok, err := u.yesNo("Delete the data too (purge)?", purgeDef)
-			if err != nil {
-				return err
-			}
-			plan.purge = ok
-			purgeDef = ok
 			return nil
 		},
 		func() error { // 3. the binary
@@ -263,7 +276,7 @@ func applyUninstall(ctx context.Context, e *Env, u *initUI, p config.Paths, user
 		}
 	}
 	if !plan.purge {
-		u.say("  [kept] Squad home: %s (squad uninstall --purge deletes it)", p.Root)
+		u.say("  [kept] Squad home: %s", p.Root)
 	}
 	if plan.binary != "" {
 		if err := os.Remove(plan.binary); err != nil && !os.IsNotExist(err) {
