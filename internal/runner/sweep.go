@@ -154,8 +154,8 @@ func (s *Sweep) Run(ctx context.Context) (Result, error) {
 	if s.Workers != nil && s.Workers.For != nil {
 		ws := s.work(ctx, start.ID, gh, board, cfg, items, activeRepos)
 		res.Work = &ws
-		s.say("Worked on %d squad PR(s): %d review(s), %d revision(s), %d waiting, %d need a human, %d refused, %d failed; started %d Agent(s) on Board Tickets.",
-			ws.Looked, ws.Reviews, ws.Revisions, ws.Waiting, ws.NeedsHuman, ws.Refused, ws.Failed, ws.Dispatched)
+		s.say("Worked on %d squad PR(s): %d review(s), %d revision(s), %d waiting, %d need a human, %d refused, %d failed, %d Architect gate(s); started %d Agent(s) on Board Tickets.",
+			ws.Looked, ws.Reviews, ws.Revisions, ws.Waiting, ws.NeedsHuman, ws.Refused, ws.Failed, ws.Gates, ws.Dispatched)
 	}
 	return res, nil
 }

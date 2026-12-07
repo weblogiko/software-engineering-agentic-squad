@@ -8,11 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/api"
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/dispatch"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/github"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/platform"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/trail"
@@ -55,6 +57,7 @@ type WorkSummary struct {
 	Looked     int `json:"looked"`
 	Reviews    int `json:"reviews"`
 	Revisions  int `json:"revisions"`
+	Gates      int `json:"gates"` // Architect go/no-go answers on change requests
 	Waiting    int `json:"waiting"`
 	NeedsHuman int `json:"needs_human"`
 	Refused    int `json:"refused"`
@@ -113,6 +116,9 @@ func feedbackFor(d github.PRDetail, self string, ci trail.CI) string {
 		if strings.EqualFold(who, self) {
 			if h, ok := trail.Parse(c.Body); ok {
 				who = "the " + h.Agent + " (round " + strconv.Itoa(h.Round) + ")"
+				if h.Kind == trail.KindGate {
+					who = "the architect's gate decision (round " + strconv.Itoa(h.Round) + "); its accepted list is authoritative"
+				}
 			}
 		}
 		entries = append(entries, fmt.Sprintf("From %s:\n%s\n\n", who, strings.TrimSpace(c.Body)))
@@ -168,7 +174,17 @@ func trustedComments(d *github.PRDetail, self string) (dropped int) {
 // work looks at every open squad PR of the active repos and does what routing
 // says: review it, revise it, or leave it to a human. It stops starting Runs
 // when the Hub says the Sweep has used its budget or Run allowance.
-func (s *Sweep) workPRs(ctx context.Context, sweepID string, gh *github.Client, active []string, repos []api.RepoRef) (sum WorkSummary, started int, stopped bool) {
+//
+// Reviewer change requests and human comments go to the Architect for a
+// go/no-go before the Implementation Agent acts (decision 30), but only when
+// the Architect is enabled in the Hub config and the Runner can build one.
+// Otherwise they go straight to Implementation, as before the gate existed.
+func (s *Sweep) workPRs(ctx context.Context, sweepID string, gh *github.Client, active []string, repos []api.RepoRef, enabledAgents []string) (sum WorkSummary, started int, stopped bool) {
+	gated := s.Workers.Architect != nil && slices.Contains(enabledAgents, dispatch.AgentArchitect)
+	var routeOpts []trail.Option
+	if gated {
+		routeOpts = append(routeOpts, trail.WithArchitectGate())
+	}
 	stack := map[string]string{}
 	for _, r := range repos {
 		stack[r.FullName] = r.Stack
@@ -225,7 +241,7 @@ func (s *Sweep) workPRs(ctx context.Context, sweepID string, gh *github.Client, 
 			case !d.Open:
 				continue
 			default:
-				dec = trail.Route(TrailPR(d, false), viewer.Login)
+				dec = trail.Route(TrailPR(d, false), viewer.Login, routeOpts...)
 			}
 			t, issue, ok := ticketOf(pr, d, viewer.Login, repo)
 			switch dec.Action {
@@ -239,7 +255,7 @@ func (s *Sweep) workPRs(ctx context.Context, sweepID string, gh *github.Client, 
 			case trail.ActWait:
 				sum.Waiting++
 				continue
-			case trail.ActReviewer, trail.ActImplementation:
+			case trail.ActReviewer, trail.ActImplementation, trail.ActArchitect:
 				// The only two actions that fall through to start a Run.
 			default:
 				continue
@@ -260,10 +276,20 @@ func (s *Sweep) workPRs(ctx context.Context, sweepID string, gh *github.Client, 
 			var status string
 			var stop bool
 			var onSuccess *int
-			if dec.Action == trail.ActReviewer {
+			switch dec.Action {
+			case trail.ActReviewer:
 				status, stop = s.runReview(ctx, sweepID, rev, repo, pr, d, dec, t)
 				onSuccess = &sum.Reviews
-			} else {
+			case trail.ActArchitect:
+				arch, err := w.Architect(repo, gh)
+				if err != nil {
+					sum.Failed++
+					s.say("  [skip] %s#%d: %s", repo, pr.Number, oneLine(err.Error()))
+					continue
+				}
+				status, stop = s.runGate(ctx, sweepID, arch, repo, pr, d, dec, t, viewer.Login)
+				onSuccess = &sum.Gates
+			default:
 				agent := implementationAgent(stack[repo])
 				if agent == "" {
 					sum.Refused++
@@ -309,7 +335,7 @@ func (s *Sweep) maxRuns() int {
 // (review, revise or hand to a human), then the Tickets on the Board that are
 // ready for an Agent. Both draw on one Run allowance.
 func (s *Sweep) work(ctx context.Context, sweepID string, gh *github.Client, board *github.Project, cfg api.ConfigBody, items []github.Item, active []string) WorkSummary {
-	sum, started, stopped := s.workPRs(ctx, sweepID, gh, active, cfg.Repos)
+	sum, started, stopped := s.workPRs(ctx, sweepID, gh, active, cfg.Repos, cfg.EnabledAgents)
 	if !stopped {
 		s.dispatchTickets(ctx, sweepID, gh, board, cfg, items, active, &started, &sum)
 	}
@@ -339,6 +365,31 @@ func (s *Sweep) runReview(ctx context.Context, sweepID string, rev *Reviewer, re
 			// Recorded as cancelled, not failed: the Hub's retry cap counts failed
 			// and abandoned Runs only, and a branch that moved is not the Agent's
 			// fault.
+			f := res.Run.Finish()
+			f.Status, f.Error = api.RunCancelled, res.Detail
+			return f, "stale", nil
+		default:
+			return failWith(res.Run, errors.New(res.Detail)), "", nil
+		}
+	})
+}
+
+func (s *Sweep) runGate(ctx context.Context, sweepID string, arch *Architect, repo string, pr github.PR, d github.PRDetail, dec trail.Decision, t Ticket, self string) (status string, stop bool) {
+	return s.withRun(ctx, sweepID, t.Key, repo, dispatch.AgentArchitect, arch.Claude.Model, func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
+		res, err := arch.Gate(rctx, GateJob{
+			Repo: repo, Base: pr.BaseRef, Branch: pr.HeadRef, PR: pr.Number, HeadSHA: d.HeadSHA,
+			Round:   max(dec.Round, 1),
+			Request: feedbackFor(d, self, trail.CINone),
+			Ticket:  t, RunID: runID,
+		})
+		if err != nil {
+			return failWith(res.Run, err), "", err
+		}
+		switch res.Outcome {
+		case Gated:
+			return res.Run.Finish(), res.Verdict, nil
+		case GateStale:
+			// Cancelled, not failed, as for a stale review.
 			f := res.Run.Finish()
 			f.Status, f.Error = api.RunCancelled, res.Detail
 			return f, "stale", nil

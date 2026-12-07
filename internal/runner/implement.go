@@ -299,7 +299,7 @@ func ImplementPrompt(j ImplementJob) (string, error) {
 	b.WriteString("- Your final message is posted on the pull request: say briefly what you changed and why.\n\n")
 	b.WriteString("<ticket-" + fence + ">\n" + j.Ticket.Key + ": " + j.Ticket.Title + "\n\n" + j.Ticket.Body + "\n</ticket-" + fence + ">\n")
 	if strings.TrimSpace(j.Feedback) != "" {
-		b.WriteString("\nThis is a revision of an open pull request: the branch already holds earlier work. Address this feedback:\n")
+		b.WriteString("\nThis is a revision of an open pull request: the branch already holds earlier work. Address this feedback. Where it includes a gate decision from the architect, that decision's accepted list is authoritative: make those changes, and not any other change the reviewer or a human asked for that the architect left out.\n")
 		b.WriteString("<feedback-" + fence + ">\n" + j.Feedback + "\n</feedback-" + fence + ">\n")
 	}
 	return b.String(), nil
