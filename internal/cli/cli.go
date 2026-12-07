@@ -104,6 +104,7 @@ func Run(ctx context.Context, args []string, e *Env) int {
 	case err == nil:
 		return 0
 	case errors.Is(err, flag.ErrHelp):
+		fmt.Fprintf(e.Stdout, "usage: %s\n", cmd.usage)
 		return 0
 	}
 	var u errUsage

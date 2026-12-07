@@ -77,32 +77,75 @@ func TestUninstallPurgeAndKeepBinary(t *testing.T) {
 	}
 }
 
-func TestUninstallAsksFirst(t *testing.T) {
-	// No terminal and no --yes: refuse, change nothing.
+func TestUninstallNeedsYesWithoutTerminal(t *testing.T) {
 	e, _, home, exe, cmds := uninstallEnv(t, "", false)
-	if c := Run(context.Background(), []string{"uninstall"}, e); c != 1 {
+	if c := Run(context.Background(), []string{"uninstall"}, e); c != 2 {
 		t.Fatalf("code %d", c)
 	}
 	if !exists(exe) || !exists(home) || len(*cmds) != 0 {
 		t.Error("changed something without confirmation")
 	}
-	// Terminal, answer no (and back, and quit): nothing changes.
-	for _, ans := range []string{"n\n", "\n", "back\n", "quit\n"} {
-		e, out, _, exe, cmds := uninstallEnv(t, ans, true)
-		if c := Run(context.Background(), []string{"uninstall", "--purge"}, e); c != 0 {
-			t.Fatalf("%q: code %d", ans, c)
-		}
-		if !exists(exe) || len(*cmds) != 0 || !strings.Contains(out.String(), "Nothing was changed") {
-			t.Errorf("%q: changed something: %s", ans, out)
-		}
-		if !strings.Contains(out.String(), navHint) {
-			t.Errorf("prompt lacks %s", navHint)
+}
+
+func TestUninstallWizardKeepData(t *testing.T) {
+	// schedule yes, purge no (keep data), delete binary yes, apply yes.
+	e, out, home, exe, cmds := uninstallEnv(t, "y\nn\ny\ny\n", true)
+	if c := Run(context.Background(), []string{"uninstall"}, e); c != 0 {
+		t.Fatalf("code %d: %s", c, out)
+	}
+	if exists(exe) || !exists(home) || !strings.Contains(strings.Join(*cmds, "\n"), "launchctl bootout") {
+		t.Errorf("exe %v home %v cmds %v\n%s", exists(exe), exists(home), *cmds, out)
+	}
+	for _, want := range []string{"Step 1 of 4", "Step 4 of 4", "Scheduled job", "(back, quit)"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q", want)
 		}
 	}
-	// Terminal, yes.
-	e, _, _, exe, _ = uninstallEnv(t, "yes\n", true)
-	if c := Run(context.Background(), []string{"uninstall"}, e); c != 0 || exists(exe) {
-		t.Fatalf("code %d, binary present %v", c, exists(exe))
+}
+
+func TestUninstallWizardPurge(t *testing.T) {
+	// Defaults suggested by flags: --purge makes step 2 default to yes (Enter).
+	e, out, home, exe, _ := uninstallEnv(t, "\n\n\ny\n", true)
+	if c := Run(context.Background(), []string{"uninstall", "--purge"}, e); c != 0 {
+		t.Fatalf("code %d: %s", c, out)
+	}
+	if exists(home) || exists(exe) {
+		t.Errorf("home %v exe %v", exists(home), exists(exe))
+	}
+}
+
+func TestUninstallWizardKeepScheduleKeepsBinary(t *testing.T) {
+	// schedule no, purge yes, (binary step is skipped), apply yes.
+	e, out, home, exe, cmds := uninstallEnv(t, "n\ny\ny\n", true)
+	if c := Run(context.Background(), []string{"uninstall"}, e); c != 0 {
+		t.Fatalf("code %d: %s", c, out)
+	}
+	if !exists(exe) || exists(home) || len(*cmds) != 0 {
+		t.Errorf("exe %v home %v cmds %v", exists(exe), exists(home), *cmds)
+	}
+}
+
+func TestUninstallWizardBackQuitAndDecline(t *testing.T) {
+	for name, in := range map[string]string{
+		"decline at review": "y\ny\ny\nn\n",
+		"quit at once":      "quit\n",
+		"quit later":        "y\nn\nquit\n",
+	} {
+		e, out, home, exe, cmds := uninstallEnv(t, in, true)
+		if c := Run(context.Background(), []string{"uninstall"}, e); c != 0 {
+			t.Fatalf("%s: code %d", name, c)
+		}
+		if !exists(exe) || !exists(home) || len(*cmds) != 0 || !strings.Contains(out.String(), "Nothing was changed") {
+			t.Errorf("%s: changed something: %s", name, out)
+		}
+	}
+	// back from step 2 returns to step 1, so the answers shift by one.
+	e, out, home, exe, _ := uninstallEnv(t, "y\nback\ny\nn\ny\ny\n", true)
+	if c := Run(context.Background(), []string{"uninstall"}, e); c != 0 || exists(exe) || !exists(home) {
+		t.Fatalf("code %d exe %v home %v\n%s", c, exists(exe), exists(home), out)
+	}
+	if strings.Count(out.String(), "Step 1 of 4") != 2 {
+		t.Errorf("step 1 should be shown twice:\n%s", out)
 	}
 }
 
@@ -151,5 +194,12 @@ func TestUninstallRefusesToDeleteAnotherBinary(t *testing.T) {
 	// --keep-binary lets it carry on with the rest.
 	if c := Run(context.Background(), []string{"uninstall", "--yes", "--keep-binary"}, e); c != 0 || !exists(other) {
 		t.Fatalf("code %d", c)
+	}
+}
+
+func TestUninstallHelpPrintsUsage(t *testing.T) {
+	e, out, _, _, _ := uninstallEnv(t, "", false)
+	if c := Run(context.Background(), []string{"uninstall", "--help"}, e); c != 0 || !strings.Contains(out.String(), "usage: squad uninstall") {
+		t.Fatalf("code %d: %s", c, out)
 	}
 }
