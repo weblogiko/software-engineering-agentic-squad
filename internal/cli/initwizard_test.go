@@ -44,10 +44,11 @@ func TestWizardFullRunGuidesEveryStepAndAppliesOnlyAfterConfirm(t *testing.T) {
 	out := w.out.String()
 	for _, want := range []string{
 		"Welcome to the Software Engineering Agentic Squad setup",
-		"Step 1 of 7: Your AI tools", "claude auth login",
+		"Step 1 of 7: Your AI tools", "Available providers: claude, grok",
+		"Which AI tools do you use? (claude, grok) [claude,grok]", "claude auth login",
 		"Step 2 of 7: Your GitHub token", "https://github.com/settings/tokens/new", "`repo` and `project`", "never given to an AI tool",
 		"Step 3 of 7: Your Project board", "https://github.com/orgs/acme/projects/3   ->  acme/3",
-		"Step 4 of 7: Repositories to watch", "never be able to", "merge them",
+		"Step 4 of 7: Repositories to watch", "never be able to", "merge them", "Repository (owner/name) [continue]",
 		"Step 5 of 7: Which agents to switch on", "Solo dev",
 		"Step 6 of 7: How often to check",
 		"Step 7 of 7: Review and confirm", "add columns: Refining, Ready, In Review, Needs Human",
@@ -207,28 +208,32 @@ func TestWizardCannotFinishWithoutAnAITool(t *testing.T) {
 	w.assertNothingInstalled()
 }
 
-func TestWizardAsksForTheCursorPath(t *testing.T) {
+func TestWizardAsksForTheGrokPath(t *testing.T) {
 	w := newInitWorld(t)
 	var ran []string
 	w.env.Exec = func(_ context.Context, path string, args []string, _ []string) ([]byte, int, error) {
 		ran = append(ran, path+" "+strings.Join(args, " "))
 		switch strings.Join(args, " ") {
 		case "--version":
-			return []byte("2026.12.04-3564be9\n"), 0, nil
+			return []byte("grok 2.0.13\n"), 0, nil
 		case "status --format json":
 			return []byte(`{"isAuthenticated":true}`), 0, nil
 		}
 		return nil, 127, errors.New("unexpected")
 	}
 	w.asTerminal(initToken)
-	if code := w.init(answers("cursor", "/opt/cursor/cursor-agent", "acme/1", "", "1", "", "y")); code != 0 {
+	if code := w.init(answers("grok", "/opt/grok/agent", "acme/1", "", "1", "", "y")); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
 	}
-	if !strings.Contains(w.out.String(), "the `agent` command") || len(ran) == 0 || !strings.HasPrefix(ran[0], "/opt/cursor/cursor-agent ") {
-		t.Fatalf("%v\n%s", ran, w.out)
+	out := w.out.String()
+	if !strings.Contains(out, "Available providers:") || !strings.Contains(out, "I couldn't find the Grok launcher") || len(ran) == 0 || !strings.HasPrefix(ran[0], "/opt/grok/agent ") {
+		t.Fatalf("%v\n%s", ran, out)
+	}
+	if strings.Contains(out, "Found the agent command") {
+		t.Fatal(out)
 	}
 	host, _, _ := config.Load(w.paths.ConfigFile)
-	if host.Platforms["cursor"].Path != "/opt/cursor/cursor-agent" {
+	if host.Platforms["grok"].Path != "/opt/grok/agent" {
 		t.Fatalf("%+v", host.Platforms)
 	}
 }
@@ -295,7 +300,7 @@ func TestWizardAcceptsATildePathWhenNothingIsInstalled(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	real := dir + "/cursor-agent"
+	real := dir + "/agent"
 	if err := os.WriteFile(real, []byte("x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -303,34 +308,34 @@ func TestWizardAcceptsATildePathWhenNothingIsInstalled(t *testing.T) {
 		switch strings.Join(args, " ") {
 		case "--version":
 			if path == real {
-				return []byte("2026.12.04-3564be9\n"), 0, nil
+				return []byte("grok 2.0.13\n"), 0, nil
 			}
-			return []byte("grok 2.0.13\n"), 0, nil
+			return []byte("2026.12.04-3564be9\n"), 0, nil
 		case "status --format json":
 			return []byte(`{"isAuthenticated":true}`), 0, nil
 		}
 		return nil, 127, errors.New("unexpected")
 	}
 	w.asTerminal(initToken)
-	if code := w.init(answers("cursor", "~/bin/cursor-agent", "acme/1", "", "1", "", "y")); code != 0 {
+	if code := w.init(answers("grok", "~/bin/agent", "acme/1", "", "1", "", "y")); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
 	}
 	host, _, _ := config.Load(w.paths.ConfigFile)
-	if host.Platforms["cursor"].Path != real {
+	if host.Platforms["grok"].Path != real {
 		t.Fatalf("typed path was not accepted: %+v", host.Platforms)
 	}
 }
 
 func TestWizardAcceptsAPathTypedAfterAFailedCheck(t *testing.T) {
 	w := newInitWorld(t)
-	good := "/opt/real/cursor-agent"
+	good := "/opt/real/agent"
 	w.env.Exec = func(_ context.Context, path string, args []string, _ []string) ([]byte, int, error) {
 		switch strings.Join(args, " ") {
 		case "--version":
 			if path == good {
-				return []byte("2026.12.04-3564be9\n"), 0, nil
+				return []byte("grok 2.0.13\n"), 0, nil
 			}
-			return []byte("not-a-cli\n"), 0, nil
+			return []byte("2026.12.04-3564be9\n"), 0, nil
 		case "status --format json":
 			return []byte(`{"isAuthenticated":true}`), 0, nil
 		}
@@ -338,25 +343,25 @@ func TestWizardAcceptsAPathTypedAfterAFailedCheck(t *testing.T) {
 	}
 	w.asTerminal(initToken)
 	// The second path is typed at the retry prompt, not after the word "path".
-	if code := w.init(answers("cursor", "/opt/not-cursor", good, "acme/1", "", "1", "", "y")); code != 0 {
+	if code := w.init(answers("grok", "/opt/not-grok", good, "acme/1", "", "1", "", "y")); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
 	}
 	if !strings.Contains(w.out.String(), "isn't ready") {
 		t.Fatal(w.out.String())
 	}
 	host, _, _ := config.Load(w.paths.ConfigFile)
-	if host.Platforms["cursor"].Path != good {
+	if host.Platforms["grok"].Path != good {
 		t.Fatalf("retry path was not accepted: %+v", host.Platforms)
 	}
 }
 
-func TestWizardOffersTheCursorInstallItFindsAsTheDefault(t *testing.T) {
+func TestWizardUsesTheGrokLauncherItFinds(t *testing.T) {
 	w := newInitWorld(t)
-	dir := w.userDir + "/.local/share/cursor-agent/versions/2026.12.04-3564be9"
+	dir := w.userDir + "/.local/bin"
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	real := dir + "/cursor-agent"
+	real := dir + "/agent"
 	if err := os.WriteFile(real, []byte("x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -364,28 +369,25 @@ func TestWizardOffersTheCursorInstallItFindsAsTheDefault(t *testing.T) {
 		switch strings.Join(args, " ") {
 		case "--version":
 			if path == real {
-				return []byte("2026.12.04-3564be9\n"), 0, nil
+				return []byte("grok 2.0.13 (c886b8920efa)\n"), 0, nil
 			}
-			return []byte("grok 2.0.13 (c886b8920efa)\n"), 0, nil
+			return []byte("2026.12.04-3564be9\n"), 0, nil
 		case "status --format json":
 			return []byte(`{"isAuthenticated":true}`), 0, nil
 		}
 		return nil, 127, errors.New("unexpected")
 	}
 	w.asTerminal(initToken)
-	// No path answer: a found install is used without asking.
-	if code := w.init(answers("cursor", "acme/1", "", "1", "", "y")); code != 0 {
+	// No path answer: a found launcher is used without asking.
+	if code := w.init(answers("grok", "acme/1", "", "1", "", "y")); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
 	}
 	out := w.out.String()
-	if !strings.Contains(out, "Found the agent command at "+real) || !strings.Contains(out, "I'll use that.") {
-		t.Fatal(out)
-	}
-	if strings.Contains(out, "Where is the Cursor agent CLI?") {
+	if strings.Contains(out, "I couldn't find the Grok launcher") || strings.Contains(out, "Found the agent command") {
 		t.Fatal(out)
 	}
 	host, _, _ := config.Load(w.paths.ConfigFile)
-	if host.Platforms["cursor"].Path != real {
+	if host.Platforms["grok"].Path != real {
 		t.Fatalf("%+v", host.Platforms)
 	}
 }

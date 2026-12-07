@@ -114,7 +114,7 @@ func runWizard(ctx context.Context, e *Env, u *initUI, f initFlags, st *initStat
 // revisitFlags drops the flags that only suggest an answer, so going back to a
 // step shows the answer the user gave, not the original flag.
 func revisitFlags(f initFlags) initFlags {
-	f.platforms, f.claudePath, f.cursorPath = "", "", ""
+	f.platforms, f.claudePath, f.grokPath = "", "", ""
 	f.board, f.repos, f.agents, f.interval = "", "", "", 0
 	f.replaceToken = false
 	return f
@@ -124,16 +124,17 @@ func revisitFlags(f initFlags) initFlags {
 
 func wizPlatforms(ctx context.Context, e *Env, u *initUI, f initFlags, st *initState) error {
 	h := &st.newHost
-	machine := cursorMachine(e)
 	u.step(1, "Your AI tools")
 	u.say("The Squad does its work by driving an AI command-line tool that is already")
-	u.say("installed and logged in on this machine. Supported: %s.", strings.Join(config.KnownPlatforms, " and "))
+	u.say("installed and logged in on this machine.")
+	u.say("")
+	u.say("Available providers: %s", strings.Join(config.KnownPlatforms, ", "))
 	u.say("")
 	u.say("  claude  Claude Code. Log in first with:  claude auth login")
-	u.say("  cursor  Cursor's agent CLI, the `agent` command. I'll look where %s", machine.OSName())
-	u.say("          installs it and use that. I ask for a path only if it is not there.")
+	u.say("  grok    Grok Build, the `agent` command. I'll use the launcher on this")
+	u.say("          machine, and ask where it is only if it is not there.")
 	u.say("")
-	u.say("List the ones you want to use, separated by commas. I'll check each one is")
+	u.say("Name the ones you want, separated by commas. I'll check each one is")
 	u.say("installed and logged in; this costs nothing.")
 	def := f.platforms
 	if def == "" {
@@ -146,10 +147,10 @@ func wizPlatforms(ctx context.Context, e *Env, u *initUI, f initFlags, st *initS
 		def = strings.Join(on, ",")
 	}
 	if def == "" {
-		def = "claude"
+		def = strings.Join(config.KnownPlatforms, ",")
 	}
 	for {
-		ans, err := u.line("Which AI tools do you use?", def)
+		ans, err := u.line("Which AI tools do you use? ("+strings.Join(config.KnownPlatforms, ", ")+")", def)
 		if err != nil {
 			return err
 		}
@@ -189,10 +190,9 @@ func wizPlatforms(ctx context.Context, e *Env, u *initUI, f initFlags, st *initS
 	}
 }
 
-// looksLikeCursorPath reports whether an answer is a path rather than
-// "skip", "path", or a bare command name. A bare cursor-agent is not
-// accepted: that name on PATH can be a different tool.
-func looksLikeCursorPath(s string) bool {
+// looksLikePath reports whether an answer is a path rather than
+// "skip", "path", or a bare command name.
+func looksLikePath(s string) bool {
 	s = strings.TrimSpace(s)
 	if len(s) >= 2 {
 		q := s[0]
@@ -212,55 +212,47 @@ func wizOnePlatform(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 	switch {
 	case name == "claude" && f.claudePath != "":
 		pc.Path = f.claudePath
-	case name == "cursor" && f.cursorPath != "":
-		pc.Path = f.cursorPath
+	case name == "grok" && f.grokPath != "":
+		pc.Path = f.grokPath
 	}
 	var machine platform.Host
 	var run platform.Exec
 	var env []string
-	ask := false
-	if name == "cursor" {
-		machine = cursorMachine(e)
-		run, env = cursorRun(e)
+	var askGrokPath func() error
+	if name == "grok" {
+		machine = grokMachine(e)
+		run, env = grokRun(e)
+		askGrokPath = func() error {
+			u.say("")
+			u.say("I couldn't find the Grok launcher (`agent`) on this machine.")
+			u.say("On %s it is usually", machine.OSName())
+			u.say("  %s", machine.GrokInstallHint())
+			u.say("Give the full path of that command.")
+			for {
+				p, err := u.line("Full path of the agent command", pc.Path)
+				if err != nil {
+					return err
+				}
+				if p == "" {
+					u.say("I need a full path. Type back or quit to leave this step.")
+					continue
+				}
+				resolved, err := platform.ResolveUserGrokPath(ctx, run, p, machine, env)
+				if err != nil {
+					u.say("%s.", err.Error())
+					continue
+				}
+				pc.Path = resolved
+				return nil
+			}
+		}
 		if pc.Path != "" {
-			if resolved, err := platform.ResolveUserCursorPath(ctx, run, pc.Path, machine, env); err == nil {
+			if resolved, err := platform.ResolveUserGrokPath(ctx, run, pc.Path, machine, env); err == nil {
 				pc.Path = resolved
 			}
-		} else if found := platform.DiscoverCursor(ctx, run, machine, env); found != "" {
-			u.say("")
-			u.say("Found the agent command at %s.", found)
-			u.say("I'll use that.")
+		} else if found := platform.DiscoverGrok(ctx, run, machine, env); found != "" {
 			pc.Path = found
-		} else {
-			ask = true
-		}
-	}
-	askPath := func() error {
-		u.say("")
-		u.say("Where is the Cursor agent CLI? Give the full path of the `agent` command.")
-		u.say("On %s, Cursor installs it at", machine.OSName())
-		u.say("  %s", machine.CursorInstallHint())
-		u.say("Check it with `<path> --version`.")
-		for {
-			p, err := u.line("Full path of the agent command", pc.Path)
-			if err != nil {
-				return err
-			}
-			if p == "" {
-				u.say("I need a full path. Type back or quit to leave this step.")
-				continue
-			}
-			resolved, err := platform.ResolveUserCursorPath(ctx, run, p, machine, env)
-			if err != nil {
-				u.say("%s.", err.Error())
-				continue
-			}
-			pc.Path = resolved
-			return nil
-		}
-	}
-	if ask {
-		if err := askPath(); err != nil {
+		} else if err := askGrokPath(); err != nil {
 			return false, err
 		}
 	}
@@ -279,7 +271,7 @@ func wizOnePlatform(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 		u.say("")
 		u.say("%s isn't ready. Fix the problem above in another window, then press Enter to check again.", name)
 		opts := "or type 'skip' to leave it out"
-		if name == "cursor" {
+		if name == "grok" {
 			opts = "paste a path to use that, type 'path' to be asked again, or 'skip' to leave it out"
 		}
 		ans, err := u.line("Press Enter to retry, "+opts, "")
@@ -292,14 +284,14 @@ func wizOnePlatform(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 			h.Platforms[name] = pc
 			return false, nil
 		case "path":
-			if name == "cursor" {
-				if err := askPath(); err != nil {
+			if name == "grok" {
+				if err := askGrokPath(); err != nil {
 					return false, err
 				}
 			}
 		default:
-			if name == "cursor" && looksLikeCursorPath(ans) {
-				resolved, rerr := platform.ResolveUserCursorPath(ctx, run, ans, machine, env)
+			if name == "grok" && looksLikePath(ans) {
+				resolved, rerr := platform.ResolveUserGrokPath(ctx, run, ans, machine, env)
 				if rerr != nil {
 					u.say("%s.", rerr.Error())
 					continue
@@ -493,13 +485,14 @@ func wizRepos(ctx context.Context, u *initUI, f initFlags, st *initState) error 
 		}
 	}
 	u.say("")
-	u.say("Add a repository, or press Enter when you're done. You can also add repos later by running `squad init` again.")
+	u.say("Add each repository as owner/name. One is enough.")
+	u.say("Press Enter to accept [continue] and go on. You can add more later by running `squad init` again.")
 	for {
-		name, err := u.line("Repository (owner/name)", "")
+		name, err := u.line("Repository (owner/name)", "continue")
 		if err != nil {
 			return err
 		}
-		if name == "" {
+		if name == "" || strings.EqualFold(name, "continue") {
 			break
 		}
 		if !validRepoName(name) {

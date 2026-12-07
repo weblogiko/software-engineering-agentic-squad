@@ -70,8 +70,6 @@ func Strength(kind, goos string) (strength, note string) {
 	switch {
 	case goos == "darwin" && kind == "claude":
 		return Strong, "macOS Seatbelt; --restricted plus sandbox settings with a deny-read list (verified in the M1a spike)"
-	case goos == "darwin" && kind == "cursor":
-		return Strong, "macOS Seatbelt; needs the Runner-owned config (allowlist mode, sandbox enabled, readBoundary workspace, no interpreters allowlisted)"
 	default:
 		return Unknown, "not verified on " + goos + "; Linux and Raspberry Pi testing is deferred"
 	}
@@ -111,12 +109,10 @@ func Claude(ctx context.Context, run Exec, lookPath func(string) (string, error)
 	return append(checks, strengthCheck("claude", runtime.GOOS))
 }
 
-var cursorVersionRE = regexp.MustCompile(`^\d{4}\.\d{1,2}\.\d{1,2}-[0-9a-f]{5,}$`)
-
-// grokAgentVersionRE matches the `agent` command when its channel is Grok.
-// That command is the CLI used to talk to Cursor (`agent --version` prints
-// "grok 2.0.13 ..."). The date form above is the same CLI on the Cursor channel.
-var grokAgentVersionRE = regexp.MustCompile(`^grok \d+\.\d+\.\d+`)
+// grokVersionRE matches `agent --version` from the Grok launcher
+// ("grok 2.0.13 ..."). A date version such as 2026.12.04-abc1234 is a
+// different CLI and does not match.
+var grokVersionRE = regexp.MustCompile(`^grok \d+\.\d+\.\d+`)
 
 func cliVersionLine(out []byte) string {
 	v := strings.TrimSpace(string(out))
@@ -126,36 +122,36 @@ func cliVersionLine(out []byte) string {
 	return v
 }
 
-func isAgentCLIVersion(v string) bool {
-	return cursorVersionRE.MatchString(v) || grokAgentVersionRE.MatchString(v)
+func isGrokVersion(v string) bool {
+	return grokVersionRE.MatchString(v)
 }
 
-// Cursor checks the `agent` command, the CLI used to talk to Cursor. A path
-// is required so a different program named agent earlier on PATH is not used.
-func Cursor(ctx context.Context, run Exec, path string, env []string) []api.Check {
+// Grok checks the Grok launcher, the `agent` command. A path is required so a
+// different program named agent earlier on PATH is not used.
+func Grok(ctx context.Context, run Exec, path string, env []string) []api.Check {
 	if path == "" {
-		return []api.Check{{Name: "cursor: CLI", Status: api.CheckFail, Detail: "set platforms.cursor.path to the agent command"}}
+		return []api.Check{{Name: "grok: CLI", Status: api.CheckFail, Detail: "set platforms.grok.path to the Grok launcher (the agent command)"}}
 	}
 	out, code, err := run(ctx, path, []string{"--version"}, env)
 	if err != nil {
-		return []api.Check{{Name: "cursor: CLI", Status: api.CheckFail, Detail: "could not run " + path + ": " + short(err.Error())}}
+		return []api.Check{{Name: "grok: CLI", Status: api.CheckFail, Detail: "could not run " + path + ": " + short(err.Error())}}
 	}
 	version := cliVersionLine(out)
-	if code != 0 || !isAgentCLIVersion(version) {
-		return []api.Check{{Name: "cursor: CLI", Status: api.CheckFail,
-			Detail: "this is not the Cursor agent CLI (its version reads " + clean(version) + "); point platforms.cursor.path at the agent command"}}
+	if code != 0 || !isGrokVersion(version) {
+		return []api.Check{{Name: "grok: CLI", Status: api.CheckFail,
+			Detail: "this is not the Grok launcher (its version reads " + clean(version) + "); point platforms.grok.path at the agent command"}}
 	}
-	checks := []api.Check{{Name: "cursor: CLI", Status: api.CheckOK, Detail: "agent " + version}}
+	checks := []api.Check{{Name: "grok: CLI", Status: api.CheckOK, Detail: version}}
 	out, _, err = run(ctx, path, []string{"status", "--format", "json"}, env)
 	var st struct {
 		IsAuthenticated bool `json:"isAuthenticated"`
 	}
 	// `agent status` exits 0 even when logged out, so read the field.
 	if err != nil || json.Unmarshal(out, &st) != nil || !st.IsAuthenticated {
-		return append(checks, api.Check{Name: "cursor: login", Status: api.CheckFail, Detail: "not logged in; run: agent login"})
+		return append(checks, api.Check{Name: "grok: login", Status: api.CheckFail, Detail: "not logged in; run: agent login"})
 	}
-	checks = append(checks, api.Check{Name: "cursor: login", Status: api.CheckOK, Detail: "logged in"})
-	return append(checks, strengthCheck("cursor", runtime.GOOS))
+	checks = append(checks, api.Check{Name: "grok: login", Status: api.CheckOK, Detail: "logged in"})
+	return append(checks, strengthCheck("grok", runtime.GOOS))
 }
 
 func strengthCheck(kind, goos string) api.Check {

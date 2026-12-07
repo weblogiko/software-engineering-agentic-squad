@@ -264,8 +264,8 @@ func (s *Sweep) preflight(ctx context.Context, cfg api.ConfigBody, usedCache boo
 			for _, c := range platform.Claude(ctx, s.Exec, s.LookPath, p.Path, env) {
 				add(c, false)
 			}
-		case "cursor":
-			for _, c := range platform.Cursor(ctx, s.Exec, p.Path, env) {
+		case "grok":
+			for _, c := range platform.Grok(ctx, s.Exec, p.Path, env) {
 				add(c, false)
 			}
 		}
