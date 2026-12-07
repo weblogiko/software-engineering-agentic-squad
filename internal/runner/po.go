@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/api"
@@ -93,7 +94,9 @@ func parseRefine(raw json.RawMessage) (RefineDecision, error) {
 type RefineJob struct {
 	Ticket   Ticket // Title and Body are untrusted
 	Comments []ThreadComment
-	RunID    string
+	// ArchitectEnabled says an Architect exists to answer ask_architect.
+	ArchitectEnabled bool
+	RunID            string
 	// Board is the Project the card is on. Columns maps Stages to its Status
 	// column names, and ItemID is the Ticket's card.
 	Board   github.Project
@@ -113,10 +116,12 @@ const (
 
 // RefineResult is what happened.
 type RefineResult struct {
-	Outcome  RefineOutcome
-	Decision string
-	Detail   string
-	Run      platform.RunResult
+	Outcome RefineOutcome
+	// NeedsHuman is true when the Runner moved the card to Needs Human.
+	NeedsHuman bool
+	Decision   string
+	Detail     string
+	Run        platform.RunResult
 }
 
 func (j RefineJob) card() boardCard {
@@ -171,7 +176,7 @@ func (po *ProductOwner) Refine(ctx context.Context, job RefineJob) (RefineResult
 		return out, nil
 	}
 	out.Decision = d.Decision
-	if err := po.apply(ctx, job, d); err != nil {
+	if err := po.apply(ctx, job, d, &out); err != nil {
 		return out, err
 	}
 	out.Outcome = Refined
@@ -181,10 +186,28 @@ func (po *ProductOwner) Refine(ctx context.Context, job RefineJob) (RefineResult
 // apply performs the Product Owner's decision. The comment is the record the
 // next Sweep reads to know the Ticket is waiting, so it is written last when
 // the card does not move, and for a hand-off the card moves first.
-func (po *ProductOwner) apply(ctx context.Context, job RefineJob, d RefineDecision) error {
+func (po *ProductOwner) apply(ctx context.Context, job RefineJob, d RefineDecision, out *RefineResult) error {
 	repo, num, err := splitTicketKey(job.Ticket.Key)
 	if err != nil {
 		return err
+	}
+	if d.Decision == DecideAskArchitect {
+		// The PO and the Architect hand the Ticket to each other, and every
+		// hand-off is a successful Run, so the Hub's retry cap never ends the
+		// loop. The Runner ends it: past the cap, or with no Architect to
+		// answer, the question goes to a human instead.
+		why := ""
+		switch {
+		case !job.ArchitectEnabled:
+			why = "The Architect is not enabled, so nobody can answer an architecture question here."
+		case architectAsks(job.Comments) >= maxArchitectAsks:
+			why = "The Architect has already been asked " + strconv.Itoa(maxArchitectAsks) + " times on this Ticket and the question is still open."
+		}
+		if why != "" {
+			d = RefineDecision{Decision: DecideNeedsHuman, Summary: d.Summary,
+				Question: why + " The Product Owner wanted to ask: " + d.Question}
+			out.Decision = d.Decision
+		}
 	}
 	marker := func(kind string) string { return agentMarker("po", kind, job.RunID) }
 	card := job.card()
@@ -205,6 +228,7 @@ func (po *ProductOwner) apply(ctx context.Context, job RefineJob, d RefineDecisi
 		if err := card.move(ctx, po.GH, "Needs Human"); err != nil {
 			return err
 		}
+		out.NeedsHuman = true
 		return po.GH.Comment(ctx, repo, num, marker("needs-human")+"**Product Owner:** "+quote(d.Summary, maxSummary)+"\n**Question:** "+oneLineMax(d.Question, maxQuestionText))
 	}
 }

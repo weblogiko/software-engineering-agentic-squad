@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -98,7 +100,7 @@ func newPMRig(t *testing.T, structured string) *pmRig {
 			Claude: platform.ClaudeRun{Exe: exe, Tools: []string{"Read"}, Allowed: []string{"Read"}, MaxBudgetUSD: 1,
 				DenyRead: []string{filepath.Join(root, "squadhome")}, Env: []string{"PATH=/usr/bin:/bin"}, Timeout: 30 * time.Second}},
 		job: CardJob{Ticket: Ticket{Key: "acme/api#1", Title: "Add login", Body: "Users need to log in."},
-			Repos: []string{"acme/api", "acme/web"}, RunID: "run_1", Board: p, Columns: cols, ItemID: items[0].ID},
+			Repos: []string{"acme/api", "acme/web"}, RunID: "run_1", Board: p, Columns: cols, ItemID: items[0].ID, ArchitectEnabled: true},
 	}
 }
 
@@ -184,10 +186,33 @@ func TestCardRefusesAnUnusableAnswerWithoutWritingAnything(t *testing.T) {
 	}
 }
 
+// failingPost answers a POST to path with a 403 and calls onFail, and passes
+// every other request on to the fake.
+type failingPost struct {
+	path   string
+	onFail func()
+}
+
+func (f failingPost) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodPost && r.URL.Path == f.path {
+		if f.onFail != nil {
+			f.onFail()
+		}
+		return &http.Response{StatusCode: 403, Status: "403 Forbidden", Header: http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(strings.NewReader(`{"message":"nope"}`)), Request: r}, nil
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
 func TestCardFailureHalfwayHandsTheTicketToAHuman(t *testing.T) {
 	r := newPMRig(t, `{"decision":"split","summary":"s","children":[{"repo":"acme/api","title":"A","body":"b","role":"PO"},{"repo":"acme/web","title":"B","body":"b","role":"PO"}]}`)
-	delete(r.fake.Repos, "acme/web") // creating the second child fails
-	res, err := r.pm.Card(context.Background(), r.job)
+	// Creating the second child fails, and the Sweep's context is cancelled at
+	// that moment (an interrupted Sweep): the hand-off to a human must still
+	// be written, with a context of its own.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.pm.GH = github.New(secrets.New("tok"), r.fake.URL(), &http.Client{Transport: failingPost{path: "/repos/acme/web/issues", onFail: cancel}})
+	res, err := r.pm.Card(ctx, r.job)
 	if err == nil || len(res.Children) != 1 {
 		t.Fatalf("%+v %v", res, err)
 	}

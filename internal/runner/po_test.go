@@ -63,7 +63,7 @@ func newPORig(t *testing.T, structured string) (*pmRig, *ProductOwner, RefineJob
 	t.Helper()
 	r := newPMRig(t, structured)
 	po := &ProductOwner{GH: r.pm.GH, Claude: r.pm.Claude, WorkRoot: r.pm.WorkRoot, LogDir: r.pm.LogDir}
-	j := RefineJob{Ticket: r.job.Ticket, RunID: "run_1", Board: r.job.Board, Columns: r.job.Columns, ItemID: r.job.ItemID}
+	j := RefineJob{Ticket: r.job.Ticket, RunID: "run_1", Board: r.job.Board, Columns: r.job.Columns, ItemID: r.job.ItemID, ArchitectEnabled: true}
 	// The Ticket is being refined: it sits in Refining.
 	if err := r.pm.GH.MoveItem(context.Background(), j.Board, j.ItemID, "Refining"); err != nil {
 		t.Fatal(err)

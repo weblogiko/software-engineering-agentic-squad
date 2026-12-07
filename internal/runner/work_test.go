@@ -160,7 +160,7 @@ func TestWithRunRefusalReasonsDecideWhetherToKeepGoing(t *testing.T) {
 		return api.RunFinishRequest{}, "", nil
 	}
 	for reason, wantStop := range map[string]bool{
-		api.ReasonBudgetExhausted: true, api.ReasonConcurrency: true, api.ReasonSweepNotActive: true, api.ReasonAgentDisabled: true,
+		api.ReasonBudgetExhausted: true, api.ReasonConcurrency: true, api.ReasonSweepNotActive: true, api.ReasonAgentDisabled: true, api.ReasonPaused: true,
 		api.ReasonTicketBusy: false, api.ReasonRetryCap: false,
 	} {
 		s, fin := fakeHub(t, refusal(reason), 200)

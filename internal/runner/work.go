@@ -451,7 +451,7 @@ func (s *Sweep) withRun(ctx context.Context, sweepID, ticket, repo, agent, model
 		if errors.As(err, &he) && he.Body.Error == api.ErrRefused {
 			s.say("  [refused] %s %s: %s", agent, ticket, oneLine(he.Body.Reason+": "+he.Body.Detail))
 			switch he.Body.Reason {
-			case api.ReasonBudgetExhausted, api.ReasonConcurrency, api.ReasonSweepNotActive, api.ReasonAgentDisabled:
+			case api.ReasonBudgetExhausted, api.ReasonConcurrency, api.ReasonSweepNotActive, api.ReasonAgentDisabled, api.ReasonPaused:
 				return "", true
 			}
 			return "", false // this Ticket only (busy, retry cap); try the next PR

@@ -43,6 +43,8 @@ type Sweep struct {
 	// Workers, when set, lets the Sweep review and revise open squad PRs.
 	// Nil keeps the Sweep read-only.
 	Workers *Workers
+
+	viewer string // the Runner's GitHub login, read on first use (selfLogin)
 }
 
 // Summary is what a Sweep fetched. It holds counts only: Ticket and PR text is

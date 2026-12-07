@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/dispatch"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/github"
@@ -32,8 +33,36 @@ const (
 // standing (dispatch.WaitingForReply and trustedThread). Body is untrusted.
 type ThreadComment struct {
 	Author string
-	Squad  bool // written by the Runner for an Agent
+	Squad  bool   // written by the Runner for an Agent
+	Kind   string // the marker kind of a Squad comment, else ""
 	Body   string
+}
+
+// maxArchitectAsks caps how often the Product Owner may hand a Ticket to the
+// Architect. Each hand-off is a successful Run, so the Hub's retry cap never
+// stops a PO and an Architect that keep passing the Ticket back and forth.
+const maxArchitectAsks = 2
+
+// kindAskArchitect is the marker kind of the PO's question for the Architect.
+const kindAskArchitect = "ask-architect"
+
+// architectAsks counts how many times the PO has already asked the Architect
+// in this conversation (within the window the Runner read).
+func architectAsks(thread []ThreadComment) int {
+	n := 0
+	for _, c := range thread {
+		if c.Squad && c.Kind == kindAskArchitect {
+			n++
+		}
+	}
+	return n
+}
+
+// bestEffortCtx is the context for a write that should still happen when the
+// Run's own context was cancelled (an interrupted Sweep, a lost lease): the
+// comment and card move that hand a half-done Ticket to a human.
+func bestEffortCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 }
 
 // trustedThread keeps what may reach an Agent's prompt: comments by the Runner
@@ -46,8 +75,12 @@ func trustedThread(cs []github.Comment, self string) []ThreadComment {
 		if !isSelf && !c.Trusted() {
 			continue
 		}
-		_, marked := dispatch.ParseMarker(c.Body)
-		out = append(out, ThreadComment{Author: c.Author, Squad: isSelf && marked, Body: c.Body})
+		m, marked := dispatch.ParseMarker(c.Body)
+		tc := ThreadComment{Author: c.Author, Squad: isSelf && marked, Body: c.Body}
+		if tc.Squad {
+			tc.Kind = m.Kind
+		}
+		out = append(out, tc)
 	}
 	return out
 }
@@ -74,19 +107,41 @@ func runFence() (string, error) {
 // writeTicketFence writes the Ticket and its conversation, each in a fence.
 func writeTicketFence(b *strings.Builder, fence string, t Ticket, thread []ThreadComment) {
 	b.WriteString("<ticket-" + fence + ">\n" + t.Key + ": " + t.Title + "\n\n" + t.Body + "\n</ticket-" + fence + ">\n\n")
+	writeThreadFence(b, fence, thread)
+}
+
+// maxThreadTotal bounds the whole conversation in a prompt.
+const maxThreadTotal = 20000
+
+// writeThreadFence writes the trusted conversation in a fence. Over budget
+// (by count, or by total size) the oldest comments go first: the latest word
+// of a human matters most, as for feedbackFor.
+func writeThreadFence(b *strings.Builder, fence string, thread []ThreadComment) {
 	if len(thread) > maxThreadComments {
 		thread = thread[len(thread)-maxThreadComments:]
 	}
-	b.WriteString("<comments-" + fence + ">\n")
-	if len(thread) == 0 {
-		b.WriteString("(no comments)\n")
-	}
-	for _, c := range thread {
+	entries := make([]string, len(thread))
+	for i, c := range thread {
 		who := oneLineMax(c.Author, 80)
 		if c.Squad {
 			who += " (the squad's Runner, writing for an Agent)"
 		}
-		b.WriteString("--- " + who + "\n" + clipUTF8(c.Body, maxThreadBody) + "\n")
+		entries[i] = "--- " + who + "\n" + clipUTF8(c.Body, maxThreadBody) + "\n"
+	}
+	kept, size := 0, 0
+	for i := len(entries) - 1; i >= 0 && size+len(entries[i]) <= maxThreadTotal; i-- {
+		size += len(entries[i])
+		kept++
+	}
+	b.WriteString("<comments-" + fence + ">\n")
+	switch {
+	case len(entries) == 0:
+		b.WriteString("(no comments)\n")
+	case kept < len(entries):
+		b.WriteString("[earlier comments were left out]\n")
+	}
+	for _, e := range entries[len(entries)-kept:] {
+		b.WriteString(e)
 	}
 	b.WriteString("</comments-" + fence + ">\n")
 }

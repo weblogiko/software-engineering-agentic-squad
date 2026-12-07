@@ -98,10 +98,12 @@ const (
 
 // ArchitectResult is what happened.
 type ArchitectResult struct {
-	Outcome  ArchitectOutcome
-	Decision string
-	Detail   string
-	Run      platform.RunResult
+	Outcome ArchitectOutcome
+	// NeedsHuman is true when the Runner moved the card to Needs Human.
+	NeedsHuman bool
+	Decision   string
+	Detail     string
+	Run        platform.RunResult
 }
 
 func (j ArchitectJob) card() boardCard {
@@ -185,7 +187,7 @@ func (a *Architect) Judge(ctx context.Context, job ArchitectJob) (ArchitectResul
 		return out, nil
 	}
 	out.Decision = d.Decision
-	if err := a.apply(ctx, job, d); err != nil {
+	if err := a.apply(ctx, job, d, &out); err != nil {
 		return out, err
 	}
 	out.Outcome = Judged
@@ -195,18 +197,24 @@ func (a *Architect) Judge(ctx context.Context, job ArchitectJob) (ArchitectResul
 // apply posts the opinion and hands the Ticket on. approve and concerns give
 // the Ticket back to the Product Owner (Role PO; the card stays in Refining);
 // needs_human moves it to Needs Human.
-func (a *Architect) apply(ctx context.Context, job ArchitectJob, d ArchitectDecision) error {
+func (a *Architect) apply(ctx context.Context, job ArchitectJob, d ArchitectDecision, out *ArchitectResult) error {
 	repo, num, err := splitTicketKey(job.Ticket.Key)
 	if err != nil {
 		return err
 	}
 	card := job.card()
 	verdict := map[string]string{DecideApprove: "No concerns.", DecideConcerns: "Concerns to address:", DecideNeedsHuman: "A human needs to decide:"}[d.Decision]
+	// The marker kind is "architect" for all three decisions, and it is not a
+	// waiting kind (dispatch.waitsForHuman): whether the Ticket waits is carried
+	// by what the Runner does next, not by the comment. needs_human moves the
+	// card to Needs Human, which Agents ignore; approve and concerns set Role PO,
+	// so the PO is the next Agent to act.
 	body := agentMarker("architect", "architect", job.RunID) + "**Architect:** " + quote(d.Summary, maxSummary) + "\n" + verdict + "\n\n" + bullets(d.Concerns)
 	if d.Decision == DecideNeedsHuman {
 		if err := card.move(ctx, a.GH, "Needs Human"); err != nil {
 			return err
 		}
+		out.NeedsHuman = true
 		return a.GH.Comment(ctx, repo, num, body)
 	}
 	if err := a.GH.Comment(ctx, repo, num, body); err != nil {
@@ -215,8 +223,13 @@ func (a *Architect) apply(ctx context.Context, job ArchitectJob, d ArchitectDeci
 	if err := card.setRole(ctx, a.GH, github.RolePO); err != nil {
 		// Without the Role change the next Sweep would run the Architect again
 		// and repeat the comment; hand the Ticket to a human instead.
-		_ = a.GH.Comment(ctx, repo, num, agentMarker("architect", "needs-human", job.RunID)+"**Architect:** I could not hand this Ticket back to the Product Owner. A human needs to set its Role to PO.")
-		_ = card.move(ctx, a.GH, "Needs Human")
+		// The Run's context may be the cancelled one, so these writes get their own.
+		wctx, cancel := bestEffortCtx(ctx)
+		defer cancel()
+		_ = a.GH.Comment(wctx, repo, num, agentMarker("architect", "needs-human", job.RunID)+"**Architect:** I could not hand this Ticket back to the Product Owner. A human needs to set its Role to PO.")
+		if card.move(wctx, a.GH, "Needs Human") == nil {
+			out.NeedsHuman = true
+		}
 		return err
 	}
 	return nil
