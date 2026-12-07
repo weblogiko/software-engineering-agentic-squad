@@ -89,6 +89,23 @@ func buildWorkers(e *Env, p config.Paths, host config.Config, token secrets.Secr
 			DenyRead: p.ProtectedPaths(), Env: env,
 		}
 		return &runner.PM{GH: gh, Claude: pmRun, WorkRoot: filepath.Join(cache, "work"), LogDir: p.LogsDir}
+	}, PO: func(gh *github.Client) *runner.ProductOwner {
+		// Like the PM, the Product Owner judges text: one Read, empty directory.
+		poRun := platform.ClaudeRun{
+			Exe: exe, MaxBudgetUSD: runBudgetUSD, Timeout: runTimeout,
+			DenyRead: p.ProtectedPaths(), Env: env,
+		}
+		return &runner.ProductOwner{GH: gh, Claude: poRun, WorkRoot: filepath.Join(cache, "work"), LogDir: p.LogsDir}
+	}, Architect: func(repo string, gh *github.Client) (*runner.Architect, error) {
+		// Read-only checkout of the repo's default branch; the Run itself
+		// narrows the tools to Read, Glob and Grep.
+		safe := strings.ReplaceAll(repo, "/", "__")
+		git := &gitwork.Repo{Cache: filepath.Join(cache, "repos", safe+".git"), Remote: gitBase + "/" + repo + ".git", Token: token}
+		archRun := platform.ClaudeRun{
+			Exe: exe, MaxBudgetUSD: runBudgetUSD, Timeout: runTimeout,
+			DenyRead: p.ProtectedPaths(), Env: env,
+		}
+		return &runner.Architect{GH: gh, Git: git, Claude: archRun, WorkRoot: filepath.Join(cache, "work"), LogDir: p.LogsDir}, nil
 	}, For: func(repo, stack string, gh *github.Client) (*runner.Implementer, *runner.Reviewer, error) {
 		safe := strings.ReplaceAll(repo, "/", "__")
 		git := &gitwork.Repo{Cache: filepath.Join(cache, "repos", safe+".git"), Remote: gitBase + "/" + repo + ".git", Token: token}

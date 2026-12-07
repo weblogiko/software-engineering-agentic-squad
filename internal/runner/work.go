@@ -39,8 +39,14 @@ const DefaultMaxRuns = 3
 type Workers struct {
 	For func(repo, stack string, gh *github.Client) (*Implementer, *Reviewer, error)
 	// PM builds the PM, which is not tied to a repo. Nil leaves To Do cards alone.
-	PM      func(gh *github.Client) *PM
-	MaxRuns int
+	PM func(gh *github.Client) *PM
+	// PO builds the Product Owner, which is not tied to a repo. Nil leaves
+	// Refining cards for a PO alone.
+	PO func(gh *github.Client) *ProductOwner
+	// Architect builds the Architect for a repo's documentation. Nil leaves
+	// cards with the Architect Role alone.
+	Architect func(repo string, gh *github.Client) (*Architect, error)
+	MaxRuns   int
 }
 
 // WorkSummary counts what a Sweep did with open squad PRs. Counts only: PR
