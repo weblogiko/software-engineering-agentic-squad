@@ -70,6 +70,11 @@ func Scrubbed(getenv func(string) string, o Options) []string {
 	return env
 }
 
+// IsCredential reports whether an environment variable name looks like a
+// credential. Launchers use it to refuse an environment that was not built by
+// Scrubbed.
+func IsCredential(k string) bool { return isCredential(k) }
+
 func isCredential(k string) bool {
 	for _, c := range credentialVars {
 		if strings.EqualFold(c, k) {

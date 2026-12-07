@@ -1,0 +1,352 @@
+package platform
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/api"
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/runenv"
+)
+
+// Limits that keep one Run bounded whatever the Agent prints.
+const (
+	maxPromptBytes = 200 << 10
+	maxLineBytes   = 32 << 20 // one stream-json line, a large tool result at most
+	maxLogBytes    = 64 << 20 // the transcript file; parsing continues past it
+	maxStderrBytes = 64 << 10
+)
+
+// ClaudeRun is one headless Claude Run, launched the way ADR 0006 (as amended
+// by the M1a spike) prescribes: file tools confined to the worktree
+// (--restricted), the OS sandbox on with a deny-read list, nothing prompted,
+// no user settings, and a hard spend cap. Every field is host-controlled;
+// Prompt is the only one that carries untrusted text, and it is passed as one
+// argument, never through a shell.
+type ClaudeRun struct {
+	Exe    string // absolute path of the claude CLI
+	Dir    string // the Run's git worktree; must be outside DenyRead
+	Prompt string
+	Model  string // optional
+	// Tools is the tool set the Agent is given (--tools); Allowed is what may
+	// run without asking (--allowedTools). In dontAsk mode anything else is denied.
+	Tools   []string
+	Allowed []string
+	// MaxBudgetUSD stops the Run when exceeded. It is required.
+	MaxBudgetUSD float64
+	// Schema is an optional JSON schema for a validated structured_output.
+	Schema string
+	// DenyRead are absolute paths the Run must not read: at least the squad
+	// home (config.Paths.ProtectedPaths). ~/.ssh is always added.
+	DenyRead []string
+	// Env is the full environment, built by runenv.Scrubbed.
+	Env []string
+	// LogPath is where the full transcript (stream-json) is written, 0600.
+	LogPath string
+	Timeout time.Duration
+	// Progress is called for every line the CLI prints, so the caller can
+	// renew the Run's lease. It must not block.
+	Progress func()
+}
+
+func (r ClaudeRun) validate() error {
+	switch {
+	case !filepath.IsAbs(r.Exe):
+		return errors.New("claude run: the claude path must be absolute")
+	case !filepath.IsAbs(r.Dir):
+		return errors.New("claude run: the worktree path must be absolute")
+	case strings.TrimSpace(r.Prompt) == "" || len(r.Prompt) > maxPromptBytes || strings.ContainsRune(r.Prompt, 0):
+		return fmt.Errorf("claude run: the prompt must be non-empty, under %d bytes and have no NUL", maxPromptBytes)
+	case r.MaxBudgetUSD <= 0:
+		return errors.New("claude run: a spend cap (MaxBudgetUSD) is required")
+	case r.Timeout <= 0:
+		return errors.New("claude run: a timeout is required")
+	case len(r.Tools) == 0:
+		return errors.New("claude run: the tool set must be explicit")
+	case len(r.DenyRead) == 0:
+		return errors.New("claude run: the deny-read list must name at least the squad home")
+	case r.LogPath == "" || !filepath.IsAbs(r.LogPath):
+		return errors.New("claude run: the log path must be absolute")
+	}
+	for _, t := range r.Tools {
+		if t == "" || strings.ContainsAny(t, ", \t\r\n\x00()") {
+			return fmt.Errorf("claude run: bad tool name %q", t)
+		}
+	}
+	for _, a := range r.Allowed {
+		if a == "" || strings.ContainsAny(a, ",\r\n\x00") {
+			return fmt.Errorf("claude run: bad allowed-tool entry %q", a)
+		}
+	}
+	if strings.ContainsAny(r.Model, " \t\r\n\x00") || strings.HasPrefix(r.Model, "-") {
+		return fmt.Errorf("claude run: bad model %q", r.Model)
+	}
+	dir := filepath.Clean(r.Dir)
+	for _, d := range r.DenyRead {
+		if !filepath.IsAbs(d) || strings.ContainsAny(d, "\r\n\x00") {
+			return fmt.Errorf("claude run: deny-read path %q must be absolute", d)
+		}
+		if within(dir, d) {
+			return fmt.Errorf("claude run: the worktree %s is inside the protected path %s", dir, d)
+		}
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return fmt.Errorf("claude run: the worktree %s does not exist", dir)
+	}
+	for _, kv := range r.Env {
+		k, _, _ := strings.Cut(kv, "=")
+		if runenv.IsCredential(k) {
+			return fmt.Errorf("claude run: the environment contains %s; build it with runenv.Scrubbed", k)
+		}
+	}
+	return nil
+}
+
+// within reports whether path is dir or below it.
+func within(path, dir string) bool {
+	rel, err := filepath.Rel(filepath.Clean(dir), filepath.Clean(path))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// Args is the command line, without the executable. It is exported so tests
+// and pre-flight can show exactly what a Run will do.
+func (r ClaudeRun) Args() ([]string, error) {
+	if err := r.validate(); err != nil {
+		return nil, err
+	}
+	deny := append([]string{"~/.ssh"}, r.DenyRead...)
+	settings, err := json.Marshal(map[string]any{"sandbox": map[string]any{
+		"enabled":                  true,
+		"autoAllowBashIfSandboxed": true,
+		"allowUnsandboxedCommands": false,
+		"failIfUnavailable":        true,
+		"filesystem":               map[string]any{"denyRead": deny},
+	}})
+	if err != nil {
+		return nil, err
+	}
+	args := []string{
+		"-p", r.Prompt,
+		"--output-format", "stream-json", "--verbose",
+		"--restricted",
+		"--tools", strings.Join(r.Tools, ","),
+		"--permission-mode", "dontAsk",
+		"--setting-sources", "",
+		"--no-session-persistence",
+		"--settings", string(settings),
+		"--max-budget-usd", strconv.FormatFloat(r.MaxBudgetUSD, 'f', -1, 64),
+	}
+	if len(r.Allowed) > 0 {
+		args = append(args, "--allowedTools", strings.Join(r.Allowed, ","))
+	}
+	if r.Model != "" {
+		args = append(args, "--model", r.Model)
+	}
+	if r.Schema != "" {
+		args = append(args, "--json-schema", r.Schema)
+	}
+	return args, nil
+}
+
+// Usage is what a Run consumed, as the CLI reported it.
+type Usage struct {
+	TokensIn    int64
+	TokensOut   int64
+	TokensCache int64 // cache reads and writes together
+	USD         float64
+	// Measured is false when the CLI reported no usage (the unmeasured bucket).
+	Measured bool
+}
+
+// RunResult is the outcome of a Run. Text and Structured are the Agent's own
+// words: untrusted, never to be put in a shell command or rendered unescaped.
+type RunResult struct {
+	Status         string // api.RunSucceeded, RunFailed or RunCancelled
+	ExitCode       int
+	Error          string
+	Text           string
+	Structured     json.RawMessage
+	Usage          Usage
+	Turns          int
+	Subtype        string
+	TerminalReason string
+	Denials        int // tool calls the permission mode refused
+	LogPath        string
+	LogTruncated   bool
+}
+
+// Finish builds the Hub's finish request.
+func (r RunResult) Finish() api.RunFinishRequest {
+	code := r.ExitCode
+	return api.RunFinishRequest{
+		Status: r.Status, ExitCode: &code,
+		TokensIn: r.Usage.TokensIn, TokensOut: r.Usage.TokensOut, TokensCached: r.Usage.TokensCache,
+		USDEstimated: r.Usage.USD, Measured: r.Usage.Measured,
+		LogPath: r.LogPath, Error: r.Error,
+	}
+}
+
+// resultLine is the final object of a stream-json transcript.
+type resultLine struct {
+	Type           string          `json:"type"`
+	Subtype        string          `json:"subtype"`
+	IsError        bool            `json:"is_error"`
+	TerminalReason string          `json:"terminal_reason"`
+	Result         string          `json:"result"`
+	StructuredOut  json.RawMessage `json:"structured_output"`
+	NumTurns       int             `json:"num_turns"`
+	TotalCostUSD   float64         `json:"total_cost_usd"`
+	Usage          *struct {
+		InputTokens         int64 `json:"input_tokens"`
+		OutputTokens        int64 `json:"output_tokens"`
+		CacheCreationTokens int64 `json:"cache_creation_input_tokens"`
+		CacheReadTokens     int64 `json:"cache_read_input_tokens"`
+	} `json:"usage"`
+	PermissionDenials []json.RawMessage `json:"permission_denials"`
+}
+
+// Run launches Claude, follows its output until it exits, and returns the
+// outcome. A Run that fails, times out or is cancelled still returns a
+// result (with Status failed or cancelled); an error means it could not start.
+func (r ClaudeRun) Run(ctx context.Context) (RunResult, error) {
+	args, err := r.Args()
+	if err != nil {
+		return RunResult{}, err
+	}
+	res := RunResult{LogPath: r.LogPath}
+
+	if err := os.MkdirAll(filepath.Dir(r.LogPath), 0o700); err != nil {
+		return res, fmt.Errorf("claude run: log directory: %w", err)
+	}
+	logf, err := os.OpenFile(r.LogPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return res, fmt.Errorf("claude run: open the transcript: %w", err)
+	}
+	defer logf.Close()
+
+	runCtx, cancel := context.WithTimeout(ctx, r.Timeout)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, r.Exe, args...)
+	cmd.Dir = filepath.Clean(r.Dir)
+	cmd.Env = r.Env
+	cmd.Stdin = nil // /dev/null: otherwise the CLI waits for input
+	cmd.WaitDelay = 5 * time.Second
+	ownProcessGroup(cmd)
+	var stderr limitedBuf
+	stderr.n = maxStderrBytes
+	cmd.Stderr = &stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return res, err
+	}
+	if err := cmd.Start(); err != nil {
+		return res, fmt.Errorf("claude run: start %s: %w", r.Exe, err)
+	}
+
+	var final *resultLine
+	var logged int
+	var scanErr error
+	sc := bufio.NewScanner(out)
+	sc.Buffer(make([]byte, 0, 64<<10), maxLineBytes)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if r.Progress != nil {
+			r.Progress()
+		}
+		if logged+len(line)+1 <= maxLogBytes {
+			_, _ = logf.Write(append(append([]byte{}, line...), '\n'))
+			logged += len(line) + 1
+		} else {
+			res.LogTruncated = true
+		}
+		if bytes.Contains(line, []byte(`"type":"result"`)) {
+			var rl resultLine
+			if json.Unmarshal(line, &rl) == nil && rl.Type == "result" {
+				final = &rl
+			}
+		}
+	}
+	if err := sc.Err(); err != nil {
+		scanErr = err
+		cancel() // an unreadable stream: stop the Run
+		_, _ = io.Copy(io.Discard, out)
+	}
+	waitErr := cmd.Wait()
+	var ee *exec.ExitError
+	if errors.As(waitErr, &ee) {
+		res.ExitCode = ee.ExitCode()
+	}
+
+	switch {
+	case ctx.Err() != nil:
+		res.Status, res.Error = api.RunCancelled, "the Run was cancelled"
+	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
+		res.Status, res.Error = api.RunFailed, fmt.Sprintf("timed out after %s", r.Timeout)
+	case scanErr != nil:
+		res.Status, res.Error = api.RunFailed, "unreadable output: "+clean(scanErr.Error())
+	case final == nil:
+		res.Status, res.Error = api.RunFailed, "no result from the CLI"
+		if s := strings.TrimSpace(stderr.String()); s != "" {
+			res.Error += ": " + clean(s)
+		}
+	}
+	if final != nil {
+		res.Text, res.Structured = final.Result, final.StructuredOut
+		if string(res.Structured) == "null" {
+			res.Structured = nil
+		}
+		res.Turns, res.Subtype, res.TerminalReason = final.NumTurns, final.Subtype, final.TerminalReason
+		res.Denials = len(final.PermissionDenials)
+		if final.Usage != nil {
+			res.Usage = Usage{
+				TokensIn: final.Usage.InputTokens, TokensOut: final.Usage.OutputTokens,
+				TokensCache: final.Usage.CacheCreationTokens + final.Usage.CacheReadTokens,
+				USD:         final.TotalCostUSD, Measured: true,
+			}
+		}
+		if res.Status == "" {
+			switch {
+			case final.IsError || res.ExitCode != 0:
+				res.Status = api.RunFailed
+				res.Error = "the CLI reported an error: " + clean(firstNonEmpty(final.Subtype, final.TerminalReason, "error"))
+			default:
+				res.Status = api.RunSucceeded
+			}
+		}
+	}
+	return res, nil
+}
+
+func firstNonEmpty(s ...string) string {
+	for _, v := range s {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// limitedBuf keeps the first n bytes written and drops the rest.
+type limitedBuf struct {
+	b bytes.Buffer
+	n int
+}
+
+func (l *limitedBuf) Write(p []byte) (int, error) {
+	if room := l.n - l.b.Len(); room > 0 {
+		l.b.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
+}
+
+func (l *limitedBuf) String() string { return l.b.String() }
