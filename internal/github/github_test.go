@@ -294,3 +294,60 @@ func TestOpenPRs(t *testing.T) {
 		t.Fatal("bad name")
 	}
 }
+
+func TestPRDetail(t *testing.T) {
+	f, c := setup(t)
+	r := f.AddRepo("acme/api", githubtest.Protection{Mode: "none"})
+	r.PRs = []githubtest.PR{{
+		Number: 7, Author: "dev1", HeadSHA: "abc", Rollup: "SUCCESS",
+		Comments: []githubtest.Comment{
+			{Author: "squad-bot", Body: "<!-- squad:v1 agent=implementation kind=push round=1 -->", At: "2026-12-06T10:00:00Z"},
+			{Author: "alice", Body: "last one", At: "2026-12-06T12:00:00Z"},
+		},
+		Reviews: []githubtest.Comment{
+			{Author: "bob", Body: "needs work", At: "2026-12-06T11:00:00Z"},
+			{Author: "carol", Body: "  ", At: "2026-12-06T11:30:00Z"}, // an empty approval carries nothing
+		},
+		Threads: [][]githubtest.Comment{{
+			{Author: "bob", Body: "inline", At: "2026-12-06T10:30:00Z"},
+			{Author: "", Body: "from a deleted account", At: "2026-12-06T10:45:00Z"},
+		}},
+	}, {Number: 8, Draft: true, Closed: true, Rollup: "FAILURE"},
+		{Number: 9, Rollup: "PENDING"}, {Number: 10, Rollup: "ERROR"}, {Number: 11}}
+
+	d, err := c.PRDetail(ctx, "acme/api", 7)
+	if err != nil || !d.Open || d.Draft || d.HeadSHA != "abc" || d.Checks != github.ChecksPassed {
+		t.Fatalf("%+v %v", d, err)
+	}
+	var got []string
+	for _, cm := range d.Comments {
+		got = append(got, cm.Author+":"+cm.Body)
+	}
+	want := []string{"squad-bot:<!-- squad:v1 agent=implementation kind=push round=1 -->", "bob:inline", ":from a deleted account", "bob:needs work", "alice:last one"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("comments (oldest first, merged from all three sources):\n got %q\nwant %q", got, want)
+	}
+
+	for n, want := range map[int]github.Checks{8: github.ChecksFailed, 9: github.ChecksPending, 10: github.ChecksFailed, 11: github.ChecksNone} {
+		d, err := c.PRDetail(ctx, "acme/api", n)
+		if err != nil || d.Checks != want {
+			t.Errorf("PR %d: %+v %v, want checks %q", n, d, err, want)
+		}
+	}
+	if d, _ := c.PRDetail(ctx, "acme/api", 8); d.Open || !d.Draft {
+		t.Errorf("PR 8 should be a closed draft: %+v", d)
+	}
+	if _, err := c.PRDetail(ctx, "acme/api", 99); !errors.Is(err, github.ErrNotFound) {
+		t.Errorf("missing PR: %v", err)
+	}
+	if _, err := c.PRDetail(ctx, "acme/missing", 1); !errors.Is(err, github.ErrNotFound) {
+		t.Errorf("missing repo: %v", err)
+	}
+	if _, err := c.PRDetail(ctx, "badname", 1); err == nil {
+		t.Error("bad name")
+	}
+	r.PRs[0].MoreComments = true
+	if _, err := c.PRDetail(ctx, "acme/api", 7); !errors.Is(err, github.ErrTooLong) {
+		t.Errorf("a partial trail must not be returned as complete: %v", err)
+	}
+}

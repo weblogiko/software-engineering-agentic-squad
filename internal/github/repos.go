@@ -3,8 +3,10 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 )
@@ -186,4 +188,161 @@ func (c *Client) OpenPRs(ctx context.Context, full string) ([]PR, bool, error) {
 		prs = append(prs, p)
 	}
 	return prs, d.Repository.PullRequests.PageInfo.HasNextPage, nil
+}
+
+// Comment is a PR comment, a review summary or an inline review comment.
+// Text is untrusted.
+type Comment struct {
+	Author string
+	Body   string
+	At     time.Time
+}
+
+// Checks is the state of the checks on a PR's head commit.
+type Checks string
+
+const (
+	ChecksNone    Checks = ""        // the repo reports no checks
+	ChecksPending Checks = "pending" // expected or running
+	ChecksFailed  Checks = "failed"  // failure or error
+	ChecksPassed  Checks = "success"
+)
+
+// PRDetail is what routing needs to know about one open PR. Comments are
+// merged from the conversation, review summaries and inline review comments,
+// oldest first.
+type PRDetail struct {
+	Number   int
+	Draft    bool
+	Open     bool
+	HeadSHA  string
+	Checks   Checks
+	Comments []Comment
+}
+
+// ErrTooLong means a PR has more comments than one read returns. The caller
+// should hand the PR to a human rather than route on a partial trail.
+var ErrTooLong = errors.New("github: the PR has too many comments to read in one go")
+
+const prDetailQuery = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      state isDraft headRefOid
+      comments(first: 100) { pageInfo { hasNextPage } nodes { author { login } body createdAt } }
+      reviews(first: 100) { pageInfo { hasNextPage } nodes { author { login } body submittedAt } }
+      reviewThreads(first: 100) {
+        pageInfo { hasNextPage }
+        nodes { comments(first: 100) { pageInfo { hasNextPage } nodes { author { login } body createdAt } } }
+      }
+      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+    }
+  }
+}`
+
+// PRDetail reads one pull request: its head, its checks and its whole trail.
+func (c *Client) PRDetail(ctx context.Context, full string, number int) (PRDetail, error) {
+	owner, name, ok := strings.Cut(full, "/")
+	if !ok {
+		return PRDetail{}, fmt.Errorf("github: bad repo name %q", full)
+	}
+	type author = *struct {
+		Login string `json:"login"`
+	}
+	type page struct {
+		PageInfo struct {
+			HasNextPage bool `json:"hasNextPage"`
+		} `json:"pageInfo"`
+	}
+	var d struct {
+		Repository *struct {
+			PullRequest *struct {
+				State      string `json:"state"`
+				IsDraft    bool   `json:"isDraft"`
+				HeadRefOid string `json:"headRefOid"`
+				Comments   struct {
+					page
+					Nodes []struct {
+						Author    author    `json:"author"`
+						Body      string    `json:"body"`
+						CreatedAt time.Time `json:"createdAt"`
+					} `json:"nodes"`
+				} `json:"comments"`
+				Reviews struct {
+					page
+					Nodes []struct {
+						Author      author    `json:"author"`
+						Body        string    `json:"body"`
+						SubmittedAt time.Time `json:"submittedAt"`
+					} `json:"nodes"`
+				} `json:"reviews"`
+				ReviewThreads struct {
+					page
+					Nodes []struct {
+						Comments struct {
+							page
+							Nodes []struct {
+								Author    author    `json:"author"`
+								Body      string    `json:"body"`
+								CreatedAt time.Time `json:"createdAt"`
+							} `json:"nodes"`
+						} `json:"comments"`
+					} `json:"nodes"`
+				} `json:"reviewThreads"`
+				Commits struct {
+					Nodes []struct {
+						Commit struct {
+							StatusCheckRollup *struct {
+								State string `json:"state"`
+							} `json:"statusCheckRollup"`
+						} `json:"commit"`
+					} `json:"nodes"`
+				} `json:"commits"`
+			} `json:"pullRequest"`
+		} `json:"repository"`
+	}
+	vars := map[string]any{"owner": owner, "name": name, "number": number}
+	if err := c.graphql(ctx, prDetailQuery, vars, &d); err != nil {
+		return PRDetail{}, err
+	}
+	if d.Repository == nil || d.Repository.PullRequest == nil {
+		return PRDetail{}, fmt.Errorf("%w: %s#%d", ErrNotFound, full, number)
+	}
+	pr := d.Repository.PullRequest
+	more := pr.Comments.PageInfo.HasNextPage || pr.Reviews.PageInfo.HasNextPage || pr.ReviewThreads.PageInfo.HasNextPage
+	login := func(a author) string {
+		if a == nil {
+			return "" // a deleted account
+		}
+		return a.Login
+	}
+	out := PRDetail{Number: number, Draft: pr.IsDraft, Open: pr.State == "OPEN", HeadSHA: pr.HeadRefOid}
+	for _, n := range pr.Comments.Nodes {
+		out.Comments = append(out.Comments, Comment{Author: login(n.Author), Body: n.Body, At: n.CreatedAt})
+	}
+	for _, n := range pr.Reviews.Nodes {
+		if strings.TrimSpace(n.Body) != "" { // an approval with no text carries nothing to read
+			out.Comments = append(out.Comments, Comment{Author: login(n.Author), Body: n.Body, At: n.SubmittedAt})
+		}
+	}
+	for _, t := range pr.ReviewThreads.Nodes {
+		more = more || t.Comments.PageInfo.HasNextPage
+		for _, n := range t.Comments.Nodes {
+			out.Comments = append(out.Comments, Comment{Author: login(n.Author), Body: n.Body, At: n.CreatedAt})
+		}
+	}
+	if more {
+		return out, ErrTooLong
+	}
+	sort.SliceStable(out.Comments, func(i, j int) bool { return out.Comments[i].At.Before(out.Comments[j].At) })
+	if len(pr.Commits.Nodes) > 0 && pr.Commits.Nodes[0].Commit.StatusCheckRollup != nil {
+		switch pr.Commits.Nodes[0].Commit.StatusCheckRollup.State {
+		case "SUCCESS":
+			out.Checks = ChecksPassed
+		case "FAILURE", "ERROR":
+			out.Checks = ChecksFailed
+		default: // PENDING, EXPECTED, or anything new: not green yet
+			out.Checks = ChecksPending
+		}
+	}
+	return out, nil
 }

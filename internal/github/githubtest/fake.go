@@ -61,12 +61,32 @@ type Repo struct {
 	PRs      []PR
 }
 
+// Comment is a conversation comment, a review summary or an inline review
+// comment. At is RFC 3339.
+type Comment struct {
+	Author string
+	Body   string
+	At     string
+}
+
 // PR is an open pull request.
 type PR struct {
 	Number int
 	Title  string
 	Author string
 	Draft  bool
+	// Closed marks a PR that is not open (state MERGED).
+	Closed  bool
+	HeadSHA string
+	// Rollup is the head's statusCheckRollup state ("" for none).
+	Rollup   string
+	Comments []Comment
+	Reviews  []Comment
+	// Threads are inline review threads, each a list of comments.
+	Threads [][]Comment
+	// MoreComments makes the fake report that the conversation has another
+	// page of comments.
+	MoreComments bool
 }
 
 // Fake is the server state. Fields may be changed between requests.
@@ -353,6 +373,55 @@ func (f *Fake) graphql(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		jsonOut(w, 200, map[string]any{"data": map[string]any{"node": nil}})
+	case strings.Contains(req.Query, "pullRequest(number"):
+		owner, _ := req.Variables["owner"].(string)
+		name, _ := req.Variables["name"].(string)
+		number := int(req.Variables["number"].(float64))
+		repo := f.Repos[owner+"/"+name]
+		if repo == nil {
+			jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": nil}})
+			return
+		}
+		var pr *PR
+		for i := range repo.PRs {
+			if repo.PRs[i].Number == number {
+				pr = &repo.PRs[i]
+			}
+		}
+		if pr == nil {
+			jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": nil}}})
+			return
+		}
+		nodes := func(cs []Comment, timeKey string) []any {
+			out := []any{}
+			for _, c := range cs {
+				var a any
+				if c.Author != "" {
+					a = map[string]any{"login": c.Author}
+				}
+				out = append(out, map[string]any{"author": a, "body": c.Body, timeKey: c.At})
+			}
+			return out
+		}
+		threads := []any{}
+		for _, th := range pr.Threads {
+			threads = append(threads, map[string]any{"comments": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes(th, "createdAt")}})
+		}
+		state := "OPEN"
+		if pr.Closed {
+			state = "MERGED"
+		}
+		var rollup any
+		if pr.Rollup != "" {
+			rollup = map[string]any{"state": pr.Rollup}
+		}
+		jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
+			"state": state, "isDraft": pr.Draft, "headRefOid": pr.HeadSHA,
+			"comments":      map[string]any{"pageInfo": map[string]any{"hasNextPage": pr.MoreComments}, "nodes": nodes(pr.Comments, "createdAt")},
+			"reviews":       map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes(pr.Reviews, "submittedAt")},
+			"reviewThreads": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": threads},
+			"commits":       map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"statusCheckRollup": rollup}}}},
+		}}}})
 	case strings.Contains(req.Query, "pullRequests"):
 		owner, _ := req.Variables["owner"].(string)
 		name, _ := req.Variables["name"].(string)
