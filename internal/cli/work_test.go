@@ -179,3 +179,80 @@ func TestSweepDoesNotRunAgentsTheHubHasNotEnabled(t *testing.T) {
 		t.Fatalf("%s", w.out)
 	}
 }
+
+func TestSweepStartsAnImplementationRunFromAReadyCardAndMovesItToInReview(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	w := newWorld(t)
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	bare := filepath.Join(root, "git", "acme", "api.git")
+	seed := filepath.Join(root, "seed")
+	git(t, root, "init", "--bare", "--quiet", "-b", "main", bare)
+	git(t, root, "init", "--quiet", "-b", "main", seed)
+	os.WriteFile(filepath.Join(seed, "README.md"), []byte("hi\n"), 0o644)
+	git(t, seed, "add", ".")
+	git(t, seed, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "init")
+	git(t, seed, "push", "--quiet", bare, "main")
+
+	exe := filepath.Join(root, "claude")
+	os.WriteFile(exe, []byte(fakeAgent), 0o755)
+	host, _, _ := config.Load(w.paths.ConfigFile)
+	host.Platforms["claude"] = config.PlatformConfig{Enabled: true, Path: exe}
+	if err := config.Save(w.paths.ConfigFile, host); err != nil {
+		t.Fatal(err)
+	}
+	w.env.GitBase = "file://" + filepath.Join(root, "git")
+	w.env.CacheDir = filepath.Join(root, "cache")
+
+	repo := w.gh.Repos["acme/api"]
+	repo.Branch = "main"
+	repo.Issues = []githubtest.Issue{
+		{Number: 12, Title: "Add a feature", Body: "Please."},
+		{Number: 13, Title: "Blocked one", Body: "later"},
+		{Number: 14, Title: "Not ready", Body: "idea"},
+	}
+	p := w.gh.Projects[0]
+	w.gh.AddCard(p, githubtest.Card{Type: "ISSUE", Repo: "acme/api", Number: 12, Title: "Add a feature", State: "OPEN"}, "Ready")
+	w.gh.AddCard(p, githubtest.Card{Type: "ISSUE", Repo: "acme/api", Number: 13, Title: "Blocked one", State: "OPEN", Blockers: []string{"acme/api#12"}}, "Ready")
+	w.gh.AddCard(p, githubtest.Card{Type: "ISSUE", Repo: "acme/api", Number: 14, Title: "Not ready", State: "OPEN"}, "Refining")
+
+	if code := w.sweep(); code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, w.out, w.err)
+	}
+	if !strings.Contains(w.out.String(), "started 1 Agent(s) on Board Tickets") || !strings.Contains(w.out.String(), "[not dispatched] acme/api#13") {
+		t.Fatalf("%s", w.out)
+	}
+	if len(repo.PRs) != 1 || repo.PRs[0].Head != "squad/acme-api-12" || repo.PRs[0].Base != "main" || !strings.Contains(repo.PRs[0].Body, "Implements acme/api#12.") {
+		t.Fatalf("PRs: %+v", repo.PRs)
+	}
+	if got := w.rows(`SELECT agent, status FROM runs`); strings.Join(got, ",") != "implementation-go|succeeded" {
+		t.Fatalf("ledger: %v", got)
+	}
+	status := map[int]string{}
+	for _, c := range p.Cards {
+		for _, o := range p.Options {
+			if o.ID == c.StatusID {
+				status[c.Number] = o.Name
+			}
+		}
+	}
+	if status[12] != "In Review" || status[13] != "Ready" || status[14] != "Refining" {
+		t.Fatalf("cards: %v", status)
+	}
+
+	// The next Sweep does not start a second first Run for the same Ticket: it
+	// belongs to PR routing now (here, the Reviewer is not enabled, so nothing runs).
+	w.gh.Projects[0].Cards[0].StatusID = "" // pretend the card move did not stick
+	for _, o := range p.Options {
+		if o.Name == "Ready" {
+			w.gh.Projects[0].Cards[0].StatusID = o.ID
+		}
+	}
+	if code := w.sweep(); code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, w.out, w.err)
+	}
+	if got := w.rows(`SELECT agent FROM runs WHERE agent = 'implementation-go'`); len(got) != 1 || len(repo.PRs) != 1 {
+		t.Fatalf("a second first Run started: %v, PRs %d", got, len(repo.PRs))
+	}
+}

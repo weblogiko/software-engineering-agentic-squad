@@ -50,7 +50,8 @@ type WorkSummary struct {
 	Waiting    int `json:"waiting"`
 	NeedsHuman int `json:"needs_human"`
 	Refused    int `json:"refused"`
-	Cancelled  int `json:"cancelled"` // stale reviews and Runs cut short by an interrupted Sweep or a lost lease
+	Dispatched int `json:"dispatched"` // Tickets on the Board an Agent was started on
+	Cancelled  int `json:"cancelled"`  // stale reviews and Runs cut short by an interrupted Sweep or a lost lease
 	Failed     int `json:"failed"`
 }
 
@@ -159,24 +160,19 @@ func trustedComments(d *github.PRDetail, self string) (dropped int) {
 // work looks at every open squad PR of the active repos and does what routing
 // says: review it, revise it, or leave it to a human. It stops starting Runs
 // when the Hub says the Sweep has used its budget or Run allowance.
-func (s *Sweep) work(ctx context.Context, sweepID string, gh *github.Client, active []string, repos []api.RepoRef) WorkSummary {
+func (s *Sweep) workPRs(ctx context.Context, sweepID string, gh *github.Client, active []string, repos []api.RepoRef) (sum WorkSummary, started int, stopped bool) {
 	stack := map[string]string{}
 	for _, r := range repos {
 		stack[r.FullName] = r.Stack
 	}
-	var sum WorkSummary
 	w := s.Workers
-	max := w.MaxRuns
-	if max <= 0 {
-		max = DefaultMaxRuns
-	}
+	max := s.maxRuns()
 	viewer, err := gh.Viewer(ctx)
 	if err != nil {
 		s.say("Could not read the Runner's GitHub login; no PRs were worked on.")
 		s.Log.Warn("viewer", "err", err)
-		return sum
+		return sum, 0, true
 	}
-	started := 0
 	cleared := false
 	for _, repo := range active {
 		impl, rev, err := w.For(repo, stack[repo], gh)
@@ -202,7 +198,7 @@ func (s *Sweep) work(ctx context.Context, sweepID string, gh *github.Client, act
 		}
 		for _, pr := range prs {
 			if ctx.Err() != nil || started >= max {
-				return sum
+				return sum, started, true
 			}
 			if !strings.HasPrefix(pr.HeadRef, "squad/") || !strings.EqualFold(pr.Author, viewer.Login) {
 				continue
@@ -286,9 +282,28 @@ func (s *Sweep) work(ctx context.Context, sweepID string, gh *github.Client, act
 			}
 			if stop {
 				s.say("  Not starting more Runs this Sweep.")
-				return sum
+				return sum, started, true
 			}
 		}
+	}
+	return sum, started, false
+}
+
+// maxRuns is how many Agent Runs one Sweep may start.
+func (s *Sweep) maxRuns() int {
+	if s.Workers.MaxRuns > 0 {
+		return s.Workers.MaxRuns
+	}
+	return DefaultMaxRuns
+}
+
+// work does everything a Sweep does with Agents: first the open squad PRs
+// (review, revise or hand to a human), then the Tickets on the Board that are
+// ready for an Agent. Both draw on one Run allowance.
+func (s *Sweep) work(ctx context.Context, sweepID string, gh *github.Client, board *github.Project, cfg api.ConfigBody, items []github.Item, active []string) WorkSummary {
+	sum, started, stopped := s.workPRs(ctx, sweepID, gh, active, cfg.Repos)
+	if !stopped {
+		s.dispatchTickets(ctx, sweepID, gh, board, cfg, items, active, &started, &sum)
 	}
 	return sum
 }
