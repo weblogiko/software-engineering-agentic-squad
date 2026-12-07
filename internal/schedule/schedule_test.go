@@ -218,3 +218,111 @@ func TestSpecValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestUninstallLaunchd(t *testing.T) {
+	s := spec(t, "darwin")
+	f := &fakeCmd{}
+	if _, err := Install(context.Background(), s, f.run); err != nil {
+		t.Fatal(err)
+	}
+	plist := filepath.Join(s.Home, "Library", "LaunchAgents", Label+".plist")
+	f = &fakeCmd{}
+	got, err := Uninstall(context.Background(), "darwin", s.Home, s.UID, f.run)
+	if err != nil || len(got) != 1 || got[0].Method != "launchd" || got[0].Path != plist {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := os.Stat(plist); !os.IsNotExist(err) {
+		t.Fatalf("plist still there: %v", err)
+	}
+	if f.count("launchctl bootout gui/501/"+Label) != 1 {
+		t.Fatalf("calls %v", f.calls)
+	}
+	// Again: nothing loaded, no file, nothing removed, no error.
+	f = &fakeCmd{reply: map[string]struct {
+		out string
+		err error
+	}{"launchctl print gui/501/" + Label: {err: errors.New("not loaded")}}}
+	got, err = Uninstall(context.Background(), "darwin", s.Home, s.UID, f.run)
+	if err != nil || len(got) != 0 || f.count("launchctl bootout") != 0 {
+		t.Fatalf("second run: %+v %v %v", got, err, f.calls)
+	}
+}
+
+func TestUninstallSystemd(t *testing.T) {
+	s := spec(t, "linux")
+	if _, err := Install(context.Background(), s, (&fakeCmd{}).run); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeCmd{reply: map[string]struct {
+		out string
+		err error
+	}{"crontab -l": {out: "no crontab for u", err: errors.New("exit 1")}}}
+	got, err := Uninstall(context.Background(), "linux", s.Home, s.UID, f.run)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	dir := filepath.Join(s.Home, ".config", "systemd", "user")
+	for _, n := range []string{"squad-sweep.timer", "squad-sweep.service"} {
+		if _, err := os.Stat(filepath.Join(dir, n)); !os.IsNotExist(err) {
+			t.Errorf("%s still there", n)
+		}
+	}
+	if f.count("systemctl --user disable --now squad-sweep.timer") != 1 || f.count("systemctl --user daemon-reload") != 1 {
+		t.Fatalf("calls %v", f.calls)
+	}
+}
+
+func TestUninstallCronKeepsOtherEntries(t *testing.T) {
+	crontab := "0 1 * * * backup\n" + cronBegin + "\n*/30 * * * * squad sweep\n" + cronEnd + "\n5 2 * * * other\n"
+	f := &fakeCmd{reply: map[string]struct {
+		out string
+		err error
+	}{"crontab -l": {out: crontab}}}
+	got, err := Uninstall(context.Background(), "freebsd", t.TempDir(), 1, f.run)
+	if err != nil || len(got) != 1 || got[0].Method != "cron" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	var written string
+	for _, c := range f.calls {
+		if c.name == "crontab" && c.args == "-" {
+			written = c.stdin
+		}
+	}
+	if written != "0 1 * * * backup\n5 2 * * * other\n" {
+		t.Fatalf("crontab written: %q", written)
+	}
+}
+
+func TestUninstallCronRemovesEmptyCrontabAndIgnoresMissing(t *testing.T) {
+	f := &fakeCmd{reply: map[string]struct {
+		out string
+		err error
+	}{"crontab -l": {out: cronBegin + "\nx\n" + cronEnd + "\n"}}}
+	if got, err := Uninstall(context.Background(), "freebsd", t.TempDir(), 1, f.run); err != nil || len(got) != 1 || f.count("crontab -r") != 1 {
+		t.Fatalf("%+v %v %v", got, err, f.calls)
+	}
+	// No crontab at all.
+	f = &fakeCmd{reply: map[string]struct {
+		out string
+		err error
+	}{"crontab -l": {out: "no crontab for u", err: errors.New("exit 1")}}}
+	if got, err := Uninstall(context.Background(), "freebsd", t.TempDir(), 1, f.run); err != nil || len(got) != 0 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	// A crontab with no block of ours is left untouched.
+	f = &fakeCmd{reply: map[string]struct {
+		out string
+		err error
+	}{"crontab -l": {out: "0 1 * * * backup\n"}}}
+	if got, err := Uninstall(context.Background(), "freebsd", t.TempDir(), 1, f.run); err != nil || len(got) != 0 || wrote(f) {
+		t.Fatalf("%+v %v %v", got, err, f.calls)
+	}
+	// An unreadable crontab must not be overwritten.
+	f = &fakeCmd{reply: map[string]struct {
+		out string
+		err error
+	}{"crontab -l": {out: "permission denied", err: errors.New("exit 1")}}}
+	if _, err := Uninstall(context.Background(), "freebsd", t.TempDir(), 1, f.run); err == nil || wrote(f) {
+		t.Fatalf("want error, no write: %v %v", err, f.calls)
+	}
+}

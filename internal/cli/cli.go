@@ -1,5 +1,5 @@
 // Package cli dispatches the subcommands of the single `squad` binary
-// (ADR 0005): init, sweep, hub, user and version.
+// (ADR 0005): init, sweep, hub, user, uninstall and version.
 package cli
 
 import (
@@ -72,11 +72,12 @@ type command struct {
 
 func commands() map[string]command {
 	return map[string]command{
-		"init":    {summary: "set up this machine (idempotent)", usage: "squad init [flags]", run: runInit},
-		"sweep":   {summary: "run one Sweep: pre-flight and fetch", usage: "squad sweep", run: runSweep},
-		"hub":     {summary: "run the Hub (UI and Runner API)", usage: "squad hub serve", run: runHub},
-		"user":    {summary: "manage Hub users (add, passwd, remove, list)", usage: "squad user add|passwd|remove|list <name>", run: runUser},
-		"version": {summary: "print the version", usage: "squad version", run: runVersion},
+		"init":      {summary: "set up this machine (idempotent)", usage: "squad init [flags]", run: runInit},
+		"sweep":     {summary: "run one Sweep: pre-flight and fetch", usage: "squad sweep", run: runSweep},
+		"hub":       {summary: "run the Hub (UI and Runner API)", usage: "squad hub serve", run: runHub},
+		"user":      {summary: "manage Hub users (add, passwd, remove, list)", usage: "squad user add|passwd|remove|list <name>", run: runUser},
+		"uninstall": {summary: "remove the schedule and binary (--purge: and the data)", usage: "squad uninstall [--purge] [--keep-binary] [--yes]", run: runUninstall},
+		"version":   {summary: "print the version", usage: "squad version", run: runVersion},
 	}
 }
 
@@ -123,7 +124,7 @@ func printHelp(w io.Writer) {
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		fmt.Fprintf(w, "  %-8s %s\n", n, cmds[n].summary)
+		fmt.Fprintf(w, "  %-9s %s\n", n, cmds[n].summary)
 	}
 	fmt.Fprintln(w, "\nEnvironment:\n  SQUAD_HOME  absolute path of the squad home (default ~/.squad)")
 }
