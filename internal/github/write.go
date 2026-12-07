@@ -95,6 +95,9 @@ func clip(s string) string {
 
 // Issue is a Ticket's issue. Title and Body are untrusted.
 type Issue struct {
+	// NodeID is GraphQL's id for the issue, needed to put it on a Project or
+	// link it to another issue.
+	NodeID string
 	Number int
 	Title  string
 	Body   string
@@ -118,6 +121,7 @@ func (c *Client) Issue(ctx context.Context, full string, number int) (Issue, err
 		return Issue{}, c.apiError(resp, raw)
 	}
 	var in struct {
+		NodeID string `json:"node_id"`
 		Number int    `json:"number"`
 		Title  string `json:"title"`
 		Body   string `json:"body"`
@@ -134,5 +138,5 @@ func (c *Client) Issue(ctx context.Context, full string, number int) (Issue, err
 		}
 		body = body[:cut] + "\n[truncated]"
 	}
-	return Issue{Number: in.Number, Title: in.Title, Body: body, Open: in.State == "open"}, nil
+	return Issue{NodeID: in.NodeID, Number: in.Number, Title: in.Title, Body: body, Open: in.State == "open"}, nil
 }

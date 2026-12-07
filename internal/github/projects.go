@@ -26,10 +26,15 @@ type Project struct {
 	// StatusFieldID is empty if the Project has no single-select Status field.
 	StatusFieldID string
 	Columns       []StatusOption
+	// RoleFieldID and Roles describe the optional single-select "Role" field a
+	// child Ticket carries; empty until EnsureRoleField has run.
+	RoleFieldID string
+	Roles       []StatusOption
 }
 
 const projectFields = `id number title closed
-  field(name: "Status") { ... on ProjectV2SingleSelectField { id options { id name color description } } }`
+  field(name: "Status") { ... on ProjectV2SingleSelectField { id options { id name color description } } }
+  roleField: field(name: "Role") { ... on ProjectV2SingleSelectField { id options { id name color description } } }`
 
 const findProjectQuery = `query($owner: String!, $number: Int!) {
   repositoryOwner(login: $owner) {
@@ -48,6 +53,10 @@ type projectNode struct {
 		ID      string         `json:"id"`
 		Options []StatusOption `json:"options"`
 	} `json:"field"`
+	RoleField *struct {
+		ID      string         `json:"id"`
+		Options []StatusOption `json:"options"`
+	} `json:"roleField"`
 }
 
 // FindProject loads a Project by owner (organization or user) and number.
@@ -72,6 +81,9 @@ func (c *Client) FindProject(ctx context.Context, owner string, number int) (Pro
 	if n.Field != nil {
 		p.StatusFieldID, p.Columns = n.Field.ID, n.Field.Options
 	}
+	if n.RoleField != nil && n.RoleField.ID != "" {
+		p.RoleFieldID, p.Roles = n.RoleField.ID, n.RoleField.Options
+	}
 	return p, nil
 }
 
@@ -86,6 +98,13 @@ type Item struct {
 	Status    string // the Status column name; empty if none
 	StatusID  string
 	UpdatedAt time.Time
+	// Role is the card's Role field value; empty if none.
+	Role string
+	// Parent is the "owner/name#number" of the parent issue; empty if none.
+	Parent string
+	// BlockedBy lists the "owner/name#number" of issues that block this one and
+	// are still open.
+	BlockedBy []string
 }
 
 const itemsQuery = `query($project: ID!, $after: String) {
@@ -93,11 +112,14 @@ const itemsQuery = `query($project: ID!, $after: String) {
     pageInfo { hasNextPage endCursor }
     nodes { id type updatedAt
       content {
-        ... on Issue { number title state repository { nameWithOwner } }
+        ... on Issue { number title state repository { nameWithOwner }
+          parent { number repository { nameWithOwner } }
+          blockedBy(first: 20) { nodes { number state repository { nameWithOwner } } } }
         ... on PullRequest { number title state repository { nameWithOwner } }
         ... on DraftIssue { title }
       }
       status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name optionId } }
+      role: fieldValueByName(name: "Role") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
     }
   } } }
 }`
@@ -126,7 +148,25 @@ func (c *Client) ListItems(ctx context.Context, projectID string, max int) ([]It
 							Repository *struct {
 								NameWithOwner string `json:"nameWithOwner"`
 							} `json:"repository"`
+							Parent *struct {
+								Number     int `json:"number"`
+								Repository struct {
+									NameWithOwner string `json:"nameWithOwner"`
+								} `json:"repository"`
+							} `json:"parent"`
+							BlockedBy *struct {
+								Nodes []struct {
+									Number     int    `json:"number"`
+									State      string `json:"state"`
+									Repository struct {
+										NameWithOwner string `json:"nameWithOwner"`
+									} `json:"repository"`
+								} `json:"nodes"`
+							} `json:"blockedBy"`
 						} `json:"content"`
+						Role *struct {
+							Name string `json:"name"`
+						} `json:"role"`
 						Status *struct {
 							Name     string `json:"name"`
 							OptionID string `json:"optionId"`
@@ -152,6 +192,21 @@ func (c *Client) ListItems(ctx context.Context, projectID string, max int) ([]It
 			}
 			if n.Status != nil {
 				it.Status, it.StatusID = n.Status.Name, n.Status.OptionID
+			}
+			if n.Role != nil {
+				it.Role = n.Role.Name
+			}
+			if n.Content != nil {
+				if pa := n.Content.Parent; pa != nil {
+					it.Parent = fmt.Sprintf("%s#%d", pa.Repository.NameWithOwner, pa.Number)
+				}
+				if bb := n.Content.BlockedBy; bb != nil {
+					for _, b := range bb.Nodes {
+						if strings.EqualFold(b.State, "OPEN") {
+							it.BlockedBy = append(it.BlockedBy, fmt.Sprintf("%s#%d", b.Repository.NameWithOwner, b.Number))
+						}
+					}
+				}
 			}
 			items = append(items, it)
 			if len(items) >= max {
