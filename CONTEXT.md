@@ -61,7 +61,7 @@ An Agent that keeps track of each monitored repo's documentation and judges whet
 _Avoid_: Tech lead, designer
 
 **PR Trail**:
-The comments on a pull request, in which Implementation and Reviewer Agents record every action (including agreement, with reasons, and questions) so a fresh run has all the context it needs.
+The comments on a pull request, in which the Implementation, Reviewer and Architect Agents record every action (the Architect gates change requests: go with an accepted list, or no go with reasons) (including agreement, with reasons, and questions) so a fresh run has all the context it needs.
 _Avoid_: PR history, PR log
 
 **Needs-human**:
