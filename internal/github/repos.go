@@ -204,11 +204,17 @@ type Comment struct {
 	At          time.Time
 }
 
-// Trusted reports whether the author has write-level standing on the repo.
-// Only such comments may steer an Agent: anyone with a GitHub account can
-// comment on a public repo's PR.
-func (c Comment) Trusted() bool {
-	switch c.Association {
+// Trusted reports whether GitHub's authorAssociation for the author is OWNER,
+// MEMBER or COLLABORATOR. That is all it checks: MEMBER means any member of
+// the repo's organisation, which does not imply write access to this repo, and
+// COLLABORATOR means an invited collaborator, whatever their permission. The
+// rule is deliberately this coarse; it only keeps out the anonymous public
+// (NONE, CONTRIBUTOR, FIRST_TIMER...), who can comment on any public repo.
+func (c Comment) Trusted() bool { return TrustedAssociation(c.Association) }
+
+// TrustedAssociation is the rule behind Comment.Trusted and Issue.AuthorTrusted.
+func TrustedAssociation(a string) bool {
+	switch a {
 	case "OWNER", "MEMBER", "COLLABORATOR":
 		return true
 	}

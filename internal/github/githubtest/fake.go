@@ -67,9 +67,11 @@ type Repo struct {
 	Branch   string
 	Push     bool
 	Admin    bool
-	Prot     Protection
-	PRs      []PR
-	Issues   []Issue
+	// Public makes the repo report private=false (the default is private).
+	Public bool
+	Prot   Protection
+	PRs    []PR
+	Issues []Issue
 }
 
 // Issue is a Ticket's issue.
@@ -77,6 +79,10 @@ type Issue struct {
 	Number      int
 	Title, Body string
 	Closed      bool
+	// Author and Association (GitHub's author_association) say who opened the
+	// issue. Empty means the repo owner ("owner-user", OWNER), so that tests
+	// that do not care get a trusted Ticket; use "NONE" for a stranger.
+	Author, Association string
 	// Parent is "owner/name#n" of the parent issue; Blockers likewise.
 	Parent   string
 	Blockers []string
@@ -272,7 +278,7 @@ func (f *Fake) repos(w http.ResponseWriter, r *http.Request) {
 	tail := strings.Join(parts[2:], "/")
 	switch {
 	case tail == "":
-		jsonOut(w, 200, map[string]any{"full_name": repo.FullName, "default_branch": repo.Branch, "private": true, "archived": false,
+		jsonOut(w, 200, map[string]any{"full_name": repo.FullName, "default_branch": repo.Branch, "private": !repo.Public, "archived": false,
 			"permissions": map[string]any{"push": repo.Push, "admin": repo.Admin}})
 	case tail == "branches/"+repo.Branch+"/protection":
 		switch repo.Prot.Mode {
@@ -330,7 +336,7 @@ func (f *Fake) repos(w http.ResponseWriter, r *http.Request) {
 				n = p.Number + 1
 			}
 		}
-		repo.Issues = append(repo.Issues, Issue{Number: n, Title: in.Title, Body: in.Body})
+		repo.Issues = append(repo.Issues, Issue{Number: n, Title: in.Title, Body: in.Body, Author: f.Login, Association: "OWNER"})
 		jsonOut(w, 201, map[string]any{"node_id": IssueNodeID(full, n), "number": n})
 	case len(parts) == 4 && parts[2] == "issues" && r.Method == "GET":
 		n, _ := strconv.Atoi(parts[3])
@@ -340,7 +346,8 @@ func (f *Fake) repos(w http.ResponseWriter, r *http.Request) {
 				if is.Closed {
 					st = "closed"
 				}
-				jsonOut(w, 200, map[string]any{"node_id": IssueNodeID(full, n), "number": n, "title": is.Title, "body": is.Body, "state": st})
+				jsonOut(w, 200, map[string]any{"node_id": IssueNodeID(full, n), "number": n, "title": is.Title, "body": is.Body, "state": st,
+					"user": map[string]any{"login": orDefault(is.Author, "owner-user")}, "author_association": orDefault(is.Association, "OWNER")})
 				return
 			}
 		}

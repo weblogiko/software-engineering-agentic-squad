@@ -45,7 +45,7 @@ func (c *Client) CreatePR(ctx context.Context, full string, pr NewPR) (OpenedPR,
 	if pr.Title == "" || pr.Head == "" || pr.Base == "" {
 		return OpenedPR{}, fmt.Errorf("github: a pull request needs a title, head and base")
 	}
-	body := map[string]any{"title": pr.Title, "body": clip(pr.Body), "head": pr.Head, "base": pr.Base, "draft": pr.Draft}
+	body := map[string]any{"title": pr.Title, "body": clip(Neutralise(pr.Body)), "head": pr.Head, "base": pr.Base, "draft": pr.Draft}
 	resp, raw, err := c.do(ctx, http.MethodPost, "/repos/"+owner+"/"+name+"/pulls", body)
 	if err != nil {
 		return OpenedPR{}, err
@@ -72,7 +72,7 @@ func (c *Client) Comment(ctx context.Context, full string, number int, body stri
 	if number < 1 || strings.TrimSpace(body) == "" {
 		return fmt.Errorf("github: a comment needs a PR number and text")
 	}
-	resp, raw, err := c.do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/%s/issues/%d/comments", owner, name, number), map[string]any{"body": clip(body)})
+	resp, raw, err := c.do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/%s/issues/%d/comments", owner, name, number), map[string]any{"body": clip(Neutralise(body))})
 	if err != nil {
 		return err
 	}
@@ -80,6 +80,18 @@ func (c *Client) Comment(ctx context.Context, full string, number int, body stri
 		return c.apiError(resp, raw)
 	}
 	return nil
+}
+
+// Neutralise defuses text an Agent wrote before the Runner posts it under its
+// own account: an @mention would notify a stranger as the Runner, and a
+// Markdown image would make GitHub fetch a URL of the Agent's choosing when a
+// human views the page. A zero-width space after "@" stops the mention and one
+// inside "![" stops the image; links are left alone. Every comment, issue and
+// PR body the Runner writes passes through here.
+func Neutralise(s string) string {
+	const zwsp = "\u200b"
+	s = strings.ReplaceAll(s, "@", "@"+zwsp)
+	return strings.ReplaceAll(s, "![", "!"+zwsp+"[")
 }
 
 func clip(s string) string {
@@ -102,7 +114,14 @@ type Issue struct {
 	Title  string
 	Body   string
 	Open   bool
+	// Author is the login of whoever opened the issue and Association is
+	// GitHub's author_association for them (OWNER, MEMBER, NONE...).
+	Author      string
+	Association string
 }
+
+// AuthorTrusted is Comment.Trusted for the issue's author.
+func (i Issue) AuthorTrusted() bool { return TrustedAssociation(i.Association) }
 
 // maxIssueBody bounds what is read, so a huge issue cannot flood a prompt.
 const maxIssueBody = 20000
@@ -126,6 +145,10 @@ func (c *Client) Issue(ctx context.Context, full string, number int) (Issue, err
 		Title  string `json:"title"`
 		Body   string `json:"body"`
 		State  string `json:"state"`
+		User   *struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		Association string `json:"author_association"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil || in.Number != number {
 		return Issue{}, fmt.Errorf("github: unexpected response reading an issue")
@@ -138,5 +161,9 @@ func (c *Client) Issue(ctx context.Context, full string, number int) (Issue, err
 		}
 		body = body[:cut] + "\n[truncated]"
 	}
-	return Issue{NodeID: in.NodeID, Number: in.Number, Title: in.Title, Body: body, Open: in.State == "open"}, nil
+	is := Issue{NodeID: in.NodeID, Number: in.Number, Title: in.Title, Body: body, Open: in.State == "open", Association: in.Association}
+	if in.User != nil {
+		is.Author = in.User.Login
+	}
+	return is, nil
 }

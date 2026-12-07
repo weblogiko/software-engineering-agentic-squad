@@ -10,17 +10,22 @@ const (
 	// KindReadyForHuman: the PO wrote acceptance criteria and waits for a
 	// human to read them and move the card to Ready (or comment).
 	KindReadyForHuman = "ready-for-human"
+	// KindRefine: the PM refined the Ticket itself, wrote the criteria and
+	// moved it to Refining for a human to review. Like ready-for-human, the
+	// PO must not run on it until a human comments or moves the card.
+	KindRefine = "refine"
 )
 
 // waitsForHuman lists the kinds after which no Agent acts until a human
 // comments (or moves the card).
-var waitsForHuman = map[string]bool{KindAsk: true, KindReadyForHuman: true}
+var waitsForHuman = map[string]bool{KindAsk: true, KindReadyForHuman: true, KindRefine: true}
 
 // Comment is one comment on a Ticket, reduced to what waiting needs.
 type Comment struct {
 	Author string
-	// Trusted is true when the author has write-level standing on the repo
-	// (OWNER, MEMBER or COLLABORATOR). Only such comments count as replies.
+	// Trusted is true when GitHub's author association for the author is
+	// OWNER, MEMBER or COLLABORATOR (github.Comment.Trusted); it does not
+	// imply write access to the repo. Only such comments count as replies.
 	Trusted bool
 	Body    string
 }
@@ -88,7 +93,26 @@ func WaitingForReply(comments []Comment, self string) bool {
 				return waitsForHuman[m.Kind]
 			}
 		}
+		// Anything else counted is a reply. That includes a trusted human who
+		// pastes a squad marker into their own comment: the marker is honoured
+		// only when the author is the Runner (isSelf, above), so a human's
+		// marker cannot fake an Agent's question. It counts as the human's
+		// reply, which is the safe outcome: it can wake a Ticket, never hold
+		// or forge one. This is the anti-forgery rule.
 		return false
+	}
+	return false
+}
+
+// HasCounted reports whether any comment would count for WaitingForReply:
+// one by the Runner or by a trusted human. A caller that read only a window of
+// recent comments uses it to tell "nothing waiting" from "the window holds
+// only comments that do not count, so the deciding comment may lie outside it".
+func HasCounted(comments []Comment, self string) bool {
+	for _, c := range comments {
+		if c.Trusted || (self != "" && strings.EqualFold(c.Author, self)) {
+			return true
+		}
 	}
 	return false
 }
