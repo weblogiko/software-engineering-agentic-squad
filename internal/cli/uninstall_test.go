@@ -59,8 +59,8 @@ func TestUninstallRemovesScheduleAndBinaryButKeepsHome(t *testing.T) {
 	if len(*cmds) == 0 || !strings.Contains(strings.Join(*cmds, "\n"), "launchctl bootout") {
 		t.Errorf("schedule not removed: %v", *cmds)
 	}
-	if !strings.Contains(out.String(), "--purge") {
-		t.Errorf("should mention --purge: %s", out)
+	if !strings.Contains(out.String(), "[kept] Squad home") {
+		t.Errorf("should say the home was kept: %s", out)
 	}
 }
 
