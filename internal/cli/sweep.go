@@ -15,8 +15,8 @@ import (
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/secrets"
 )
 
-// runSweep is `squad sweep`: one Sweep, pre-flight and fetch only. It makes no
-// LLM calls and writes nothing to GitHub or the Board.
+// runSweep is `squad sweep`: one Sweep: pre-flight and fetch, then, for the Agents
+// the Hub has enabled, reviewing and revising open squad PRs.
 func runSweep(ctx context.Context, e *Env, args []string) error {
 	fs := newFlagSet("sweep", e)
 	if err := parseFlags(fs, args); err != nil {
@@ -76,6 +76,13 @@ func runSweep(ctx context.Context, e *Env, args []string) error {
 		NewGitHub: func(t secrets.Secret) *github.Client { return github.New(t, e.GitHubBase, nil) },
 		Exec:      run, LookPath: lookPath, Getenv: e.Getenv, Now: e.now,
 		Out: e.Stdout, Log: slog.New(slog.NewTextHandler(e.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
+	}
+	if tok, terr := secrets.Read(p.RunnerTokenFile); terr == nil {
+		w, werr := buildWorkers(e, p, host, tok)
+		if werr != nil {
+			return werr
+		}
+		sw.Workers = w
 	}
 	res, err := sw.Run(ctx)
 	if res.Skipped != "" {

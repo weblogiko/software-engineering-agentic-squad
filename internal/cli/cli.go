@@ -35,9 +35,14 @@ type Env struct {
 
 	// Overrides for tests; nil or empty means the real thing.
 	GitHubBase string
-	Now        func() time.Time
-	LookPath   func(string) (string, error)
-	Exec       platform.Exec
+	// GitBase is where repositories are cloned from (default https://github.com).
+	GitBase string
+	// CacheDir holds git caches and Run worktrees (default: the user cache dir).
+	// It must not be inside the squad home, which Agents may not read.
+	CacheDir string
+	Now      func() time.Time
+	LookPath func(string) (string, error)
+	Exec     platform.Exec
 	// Used by `squad init` to install the schedule.
 	GOOS        string
 	Executable  func() (string, error)
@@ -73,7 +78,7 @@ type command struct {
 func commands() map[string]command {
 	return map[string]command{
 		"init":      {summary: "set up this machine (idempotent)", usage: "squad init [flags]", run: runInit},
-		"sweep":     {summary: "run one Sweep: pre-flight and fetch", usage: "squad sweep", run: runSweep},
+		"sweep":     {summary: "run one Sweep: pre-flight, fetch, review and revise squad PRs", usage: "squad sweep", run: runSweep},
 		"hub":       {summary: "run the Hub (UI and Runner API)", usage: "squad hub serve", run: runHub},
 		"user":      {summary: "manage Hub users (add, passwd, remove, list)", usage: "squad user add|passwd|remove|list <name>", run: runUser},
 		"uninstall": {summary: "remove the schedule and binary (--purge: and the data)", usage: "squad uninstall [--purge] [--keep-binary] [--yes]", run: runUninstall},

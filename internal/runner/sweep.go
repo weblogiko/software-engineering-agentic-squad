@@ -40,6 +40,9 @@ type Sweep struct {
 	Now       func() time.Time
 	Out       io.Writer
 	Log       *slog.Logger
+	// Workers, when set, lets the Sweep review and revise open squad PRs.
+	// Nil keeps the Sweep read-only.
+	Workers *Workers
 }
 
 // Summary is what a Sweep fetched. It holds counts only: Ticket and PR text is
@@ -61,6 +64,8 @@ type Result struct {
 	Summary Summary
 	// Fatal is set when pre-flight failed in a way that stops the Sweep.
 	Fatal []string
+	// Work is what the Sweep did with open squad PRs; nil when it only read.
+	Work *WorkSummary
 	// Skipped is set when the Sweep did not start for a benign reason
 	// (lease held elsewhere, or paused).
 	Skipped string
@@ -114,6 +119,9 @@ func (s *Sweep) Run(ctx context.Context) (Result, error) {
 		if res.Summary.PerStage != nil {
 			summary["fetched"] = res.Summary
 		}
+		if res.Work != nil {
+			summary["work"] = res.Work
+		}
 		if err := s.Hub.FinishSweep(fctx, start.ID, finishStatus, summary); err != nil {
 			s.Log.Warn("finish sweep", "err", err)
 		}
@@ -143,6 +151,12 @@ func (s *Sweep) Run(ctx context.Context) (Result, error) {
 		return res, fmt.Errorf("fetch: %w", err)
 	}
 	s.report(ctx, start.ID, sum)
+	if s.Workers != nil && s.Workers.For != nil {
+		ws := s.work(ctx, start.ID, gh, activeRepos, cfg.Repos)
+		res.Work = &ws
+		s.say("Worked on %d squad PR(s): %d review(s), %d revision(s), %d waiting, %d need a human, %d refused, %d failed.",
+			ws.Looked, ws.Reviews, ws.Revisions, ws.Waiting, ws.NeedsHuman, ws.Refused, ws.Failed)
+	}
 	return res, nil
 }
 

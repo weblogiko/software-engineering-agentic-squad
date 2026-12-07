@@ -131,6 +131,7 @@ type PR struct {
 	Draft          bool
 	UpdatedAt      time.Time
 	HeadRef        string
+	BaseRef        string
 	HeadSHA        string
 	ReviewDecision string
 }
@@ -139,7 +140,7 @@ const prQuery = `query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     pullRequests(states: OPEN, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage }
-      nodes { number title isDraft updatedAt headRefName headRefOid reviewDecision author { login } }
+      nodes { number title isDraft updatedAt baseRefName headRefName headRefOid reviewDecision author { login } }
     }
   }
 }`
@@ -162,6 +163,7 @@ func (c *Client) OpenPRs(ctx context.Context, full string) ([]PR, bool, error) {
 					Title          string    `json:"title"`
 					IsDraft        bool      `json:"isDraft"`
 					UpdatedAt      time.Time `json:"updatedAt"`
+					BaseRefName    string    `json:"baseRefName"`
 					HeadRefName    string    `json:"headRefName"`
 					HeadRefOid     string    `json:"headRefOid"`
 					ReviewDecision string    `json:"reviewDecision"`
@@ -181,7 +183,7 @@ func (c *Client) OpenPRs(ctx context.Context, full string) ([]PR, bool, error) {
 	prs := make([]PR, 0, len(d.Repository.PullRequests.Nodes))
 	for _, n := range d.Repository.PullRequests.Nodes {
 		p := PR{Number: n.Number, Title: n.Title, Draft: n.IsDraft, UpdatedAt: n.UpdatedAt,
-			HeadRef: n.HeadRefName, HeadSHA: n.HeadRefOid, ReviewDecision: n.ReviewDecision}
+			HeadRef: n.HeadRefName, BaseRef: n.BaseRefName, HeadSHA: n.HeadRefOid, ReviewDecision: n.ReviewDecision}
 		if n.Author != nil {
 			p.Author = n.Author.Login
 		}
@@ -212,6 +214,9 @@ const (
 // merged from the conversation, review summaries and inline review comments,
 // oldest first.
 type PRDetail struct {
+	// Body is the PR description. It is untrusted unless the PR was opened by
+	// the Runner's own login.
+	Body     string
 	Number   int
 	Draft    bool
 	Open     bool
@@ -227,7 +232,7 @@ var ErrTooLong = errors.New("github: the PR has too many comments to read in one
 const prDetailQuery = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      state isDraft headRefOid
+      state isDraft headRefOid body
       comments(first: 100) { pageInfo { hasNextPage } nodes { author { login } body createdAt } }
       reviews(first: 100) { pageInfo { hasNextPage } nodes { author { login } body submittedAt } }
       reviewThreads(first: 100) {
@@ -259,6 +264,7 @@ func (c *Client) PRDetail(ctx context.Context, full string, number int) (PRDetai
 				State      string `json:"state"`
 				IsDraft    bool   `json:"isDraft"`
 				HeadRefOid string `json:"headRefOid"`
+				Body       string `json:"body"`
 				Comments   struct {
 					page
 					Nodes []struct {
@@ -315,7 +321,7 @@ func (c *Client) PRDetail(ctx context.Context, full string, number int) (PRDetai
 		}
 		return a.Login
 	}
-	out := PRDetail{Number: number, Draft: pr.IsDraft, Open: pr.State == "OPEN", HeadSHA: pr.HeadRefOid}
+	out := PRDetail{Number: number, Draft: pr.IsDraft, Open: pr.State == "OPEN", HeadSHA: pr.HeadRefOid, Body: pr.Body}
 	for _, n := range pr.Comments.Nodes {
 		out.Comments = append(out.Comments, Comment{Author: login(n.Author), Body: n.Body, At: n.CreatedAt})
 	}

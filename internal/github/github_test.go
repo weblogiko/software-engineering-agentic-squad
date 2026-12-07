@@ -396,3 +396,28 @@ func TestCreatePRAndComment(t *testing.T) {
 		t.Fatalf("clip: len %d valid=%v", len(last), utf8.ValidString(last))
 	}
 }
+
+func TestIssueAndPRBody(t *testing.T) {
+	f, c := setup(t)
+	r := f.AddRepo("acme/api", githubtest.Protection{Mode: "none"})
+	r.Issues = []githubtest.Issue{{Number: 5, Title: "T", Body: strings.Repeat("é", 30000)}, {Number: 6, Title: "done", Closed: true}}
+	is, err := c.Issue(ctx, "acme/api", 5)
+	if err != nil || !is.Open || is.Title != "T" || !strings.HasSuffix(is.Body, "[truncated]") || !utf8.ValidString(is.Body) || len(is.Body) > 20100 {
+		t.Fatalf("%v len=%d", err, len(is.Body))
+	}
+	if is, _ := c.Issue(ctx, "acme/api", 6); is.Open {
+		t.Fatal("closed issue reported open")
+	}
+	if _, err := c.Issue(ctx, "acme/api", 7); !errors.Is(err, github.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+	r.PRs = []githubtest.PR{{Number: 1, Body: "Implements acme/api#5.", Head: "squad/x", Base: "develop", Author: "squad-bot"}}
+	d, err := c.PRDetail(ctx, "acme/api", 1)
+	if err != nil || d.Body != "Implements acme/api#5." {
+		t.Fatalf("%+v %v", d, err)
+	}
+	prs, _, _ := c.OpenPRs(ctx, "acme/api")
+	if len(prs) != 1 || prs[0].HeadRef != "squad/x" || prs[0].BaseRef != "develop" {
+		t.Fatalf("%+v", prs)
+	}
+}
