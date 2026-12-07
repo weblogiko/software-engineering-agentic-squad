@@ -61,6 +61,14 @@ type Repo struct {
 	Admin    bool
 	Prot     Protection
 	PRs      []PR
+	Issues   []Issue
+}
+
+// Issue is a Ticket's issue.
+type Issue struct {
+	Number      int
+	Title, Body string
+	Closed      bool
 }
 
 // Comment is a conversation comment, a review summary or an inline review
@@ -82,6 +90,8 @@ type PR struct {
 	HeadSHA string
 	// Head and Base are the branches of a PR opened through the API.
 	Head, Base string
+	// Body is the description.
+	Body string
 	// Rollup is the head's statusCheckRollup state ("" for none).
 	Rollup   string
 	Comments []Comment
@@ -271,8 +281,21 @@ func (f *Fake) repos(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		repo.PRs = append(repo.PRs, PR{Number: n, Title: in.Title, Author: f.Login, Draft: in.Draft, Head: in.Head, Base: in.Base})
+		repo.PRs = append(repo.PRs, PR{Number: n, Title: in.Title, Author: f.Login, Draft: in.Draft, Head: in.Head, Base: in.Base, Body: in.Body})
 		jsonOut(w, 201, map[string]any{"number": n, "html_url": "https://github.test/" + full + "/pull/" + strconv.Itoa(n)})
+	case len(parts) == 4 && parts[2] == "issues" && r.Method == "GET":
+		n, _ := strconv.Atoi(parts[3])
+		for _, is := range repo.Issues {
+			if is.Number == n {
+				st := "open"
+				if is.Closed {
+					st = "closed"
+				}
+				jsonOut(w, 200, map[string]any{"number": n, "title": is.Title, "body": is.Body, "state": st})
+				return
+			}
+		}
+		jsonOut(w, 404, map[string]any{"message": "Not Found"})
 	case len(parts) == 5 && parts[2] == "issues" && parts[4] == "comments" && r.Method == "POST":
 		n, _ := strconv.Atoi(parts[3])
 		var in struct{ Body string }
@@ -456,7 +479,7 @@ func (f *Fake) graphql(w http.ResponseWriter, r *http.Request) {
 			rollup = map[string]any{"state": pr.Rollup}
 		}
 		jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
-			"state": state, "isDraft": pr.Draft, "headRefOid": pr.HeadSHA,
+			"state": state, "isDraft": pr.Draft, "headRefOid": pr.HeadSHA, "body": pr.Body,
 			"comments":      map[string]any{"pageInfo": map[string]any{"hasNextPage": pr.MoreComments}, "nodes": nodes(pr.Comments, "createdAt")},
 			"reviews":       map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes(pr.Reviews, "submittedAt")},
 			"reviewThreads": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": threads},
@@ -473,7 +496,7 @@ func (f *Fake) graphql(w http.ResponseWriter, r *http.Request) {
 		nodes := []any{}
 		for _, p := range repo.PRs {
 			nodes = append(nodes, map[string]any{"number": p.Number, "title": p.Title, "isDraft": p.Draft, "updatedAt": "2026-12-02T10:00:00Z",
-				"headRefName": "feat/x", "headRefOid": "abc123", "reviewDecision": "", "author": map[string]any{"login": p.Author}})
+				"baseRefName": orDefault(p.Base, "main"), "headRefName": orDefault(p.Head, "feat/x"), "headRefOid": orDefault(p.HeadSHA, "abc123"), "reviewDecision": "", "author": map[string]any{"login": p.Author}})
 		}
 		jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequests": map[string]any{
 			"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}}}})
@@ -485,4 +508,11 @@ func (f *Fake) graphql(w http.ResponseWriter, r *http.Request) {
 func str(v any) string {
 	s, _ := v.(string)
 	return s
+}
+
+func orDefault(v, d string) string {
+	if v == "" {
+		return d
+	}
+	return v
 }

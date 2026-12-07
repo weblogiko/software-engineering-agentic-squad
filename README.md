@@ -2,7 +2,7 @@
 
 A squad of AI agents that runs on your own machine, watches your project board and GitHub repositories, and carries work from a rough feature request through to a reviewed pull request. A human decides when work is ready and a human does every merge.
 
-> **Status: early skeleton.** This README mostly describes the system as designed. What runs today is the Hub, `squad user`, `squad init` and `squad sweep`, where a Sweep does pre-flight and fetch only: it makes no LLM calls and writes nothing to GitHub. No agent runs yet. The [Usage](#usage) table says which commands exist. The design lives in [`CONTEXT.md`](CONTEXT.md) (glossary) and [`docs/adr/`](docs/adr/) (decisions). What the Claude and Cursor CLIs and GitHub Projects v2 actually do was checked in a spike: see [`docs/spike/m1a-findings.md`](docs/spike/m1a-findings.md). Codex and Gemini have not been checked.
+> **Status: early skeleton.** This README mostly describes the system as designed. What runs today is the Hub, `squad user`, `squad init` and `squad sweep`, where a Sweep does pre-flight and fetch, and then, only for Agents an Operator has enabled in the Hub (`implementation-go`, `reviewer`), reviews and revises open squad PRs on Claude. Nothing creates a first PR from a Board Ticket yet. The [Usage](#usage) table says which commands exist. The design lives in [`CONTEXT.md`](CONTEXT.md) (glossary) and [`docs/adr/`](docs/adr/) (decisions). What the Claude and Cursor CLIs and GitHub Projects v2 actually do was checked in a spike: see [`docs/spike/m1a-findings.md`](docs/spike/m1a-findings.md). Codex and Gemini have not been checked.
 
 ## What it does
 
@@ -118,7 +118,7 @@ One binary, `squad`. Only the first six commands exist so far; the rest are the 
 | Command | Purpose | Exists |
 |---------|---------|--------|
 | `squad init` | Configuration script. Safe to re-run. | yes |
-| `squad sweep` | Run one Sweep (pre-flight and fetch only today). Normally invoked by the scheduler. | yes |
+| `squad sweep` | Run one Sweep: pre-flight, fetch, then review or revise open squad PRs for enabled Agents. Normally invoked by the scheduler. | yes |
 | `squad hub serve` | Run the Hub server. | yes |
 | `squad user add\|passwd\|role\|remove\|list` | Manage Hub users (host only). | yes |
 | `squad uninstall` | Guided removal: the scheduled job, the `squad` binary and, if you choose, the squad home (config, Hub database, logs, secrets). | yes |

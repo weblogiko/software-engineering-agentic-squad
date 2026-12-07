@@ -131,6 +131,7 @@ type PR struct {
 	Draft          bool
 	UpdatedAt      time.Time
 	HeadRef        string
+	BaseRef        string
 	HeadSHA        string
 	ReviewDecision string
 }
@@ -139,7 +140,7 @@ const prQuery = `query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     pullRequests(states: OPEN, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage }
-      nodes { number title isDraft updatedAt headRefName headRefOid reviewDecision author { login } }
+      nodes { number title isDraft updatedAt baseRefName headRefName headRefOid reviewDecision author { login } }
     }
   }
 }`
@@ -162,6 +163,7 @@ func (c *Client) OpenPRs(ctx context.Context, full string) ([]PR, bool, error) {
 					Title          string    `json:"title"`
 					IsDraft        bool      `json:"isDraft"`
 					UpdatedAt      time.Time `json:"updatedAt"`
+					BaseRefName    string    `json:"baseRefName"`
 					HeadRefName    string    `json:"headRefName"`
 					HeadRefOid     string    `json:"headRefOid"`
 					ReviewDecision string    `json:"reviewDecision"`
@@ -181,7 +183,7 @@ func (c *Client) OpenPRs(ctx context.Context, full string) ([]PR, bool, error) {
 	prs := make([]PR, 0, len(d.Repository.PullRequests.Nodes))
 	for _, n := range d.Repository.PullRequests.Nodes {
 		p := PR{Number: n.Number, Title: n.Title, Draft: n.IsDraft, UpdatedAt: n.UpdatedAt,
-			HeadRef: n.HeadRefName, HeadSHA: n.HeadRefOid, ReviewDecision: n.ReviewDecision}
+			HeadRef: n.HeadRefName, BaseRef: n.BaseRefName, HeadSHA: n.HeadRefOid, ReviewDecision: n.ReviewDecision}
 		if n.Author != nil {
 			p.Author = n.Author.Login
 		}
@@ -194,8 +196,23 @@ func (c *Client) OpenPRs(ctx context.Context, full string) ([]PR, bool, error) {
 // Text is untrusted.
 type Comment struct {
 	Author string
-	Body   string
-	At     time.Time
+	// Association is GitHub's authorAssociation for the author on this repo
+	// (OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, NONE...). Empty when GitHub
+	// did not say; treat that as untrusted.
+	Association string
+	Body        string
+	At          time.Time
+}
+
+// Trusted reports whether the author has write-level standing on the repo.
+// Only such comments may steer an Agent: anyone with a GitHub account can
+// comment on a public repo's PR.
+func (c Comment) Trusted() bool {
+	switch c.Association {
+	case "OWNER", "MEMBER", "COLLABORATOR":
+		return true
+	}
+	return false
 }
 
 // Checks is the state of the checks on a PR's head commit.
@@ -212,6 +229,9 @@ const (
 // merged from the conversation, review summaries and inline review comments,
 // oldest first.
 type PRDetail struct {
+	// Body is the PR description. It is untrusted unless the PR was opened by
+	// the Runner's own login.
+	Body     string
 	Number   int
 	Draft    bool
 	Open     bool
@@ -227,12 +247,12 @@ var ErrTooLong = errors.New("github: the PR has too many comments to read in one
 const prDetailQuery = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      state isDraft headRefOid
-      comments(first: 100) { pageInfo { hasNextPage } nodes { author { login } body createdAt } }
-      reviews(first: 100) { pageInfo { hasNextPage } nodes { author { login } body submittedAt } }
+      state isDraft headRefOid body
+      comments(first: 100) { pageInfo { hasNextPage } nodes { author { login } authorAssociation body createdAt } }
+      reviews(first: 100) { pageInfo { hasNextPage } nodes { author { login } authorAssociation body submittedAt } }
       reviewThreads(first: 100) {
         pageInfo { hasNextPage }
-        nodes { comments(first: 100) { pageInfo { hasNextPage } nodes { author { login } body createdAt } } }
+        nodes { comments(first: 100) { pageInfo { hasNextPage } nodes { author { login } authorAssociation body createdAt } } }
       }
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
     }
@@ -259,18 +279,21 @@ func (c *Client) PRDetail(ctx context.Context, full string, number int) (PRDetai
 				State      string `json:"state"`
 				IsDraft    bool   `json:"isDraft"`
 				HeadRefOid string `json:"headRefOid"`
+				Body       string `json:"body"`
 				Comments   struct {
 					page
 					Nodes []struct {
-						Author    author    `json:"author"`
-						Body      string    `json:"body"`
-						CreatedAt time.Time `json:"createdAt"`
+						Author      author    `json:"author"`
+						Association string    `json:"authorAssociation"`
+						Body        string    `json:"body"`
+						CreatedAt   time.Time `json:"createdAt"`
 					} `json:"nodes"`
 				} `json:"comments"`
 				Reviews struct {
 					page
 					Nodes []struct {
 						Author      author    `json:"author"`
+						Association string    `json:"authorAssociation"`
 						Body        string    `json:"body"`
 						SubmittedAt time.Time `json:"submittedAt"`
 					} `json:"nodes"`
@@ -281,9 +304,10 @@ func (c *Client) PRDetail(ctx context.Context, full string, number int) (PRDetai
 						Comments struct {
 							page
 							Nodes []struct {
-								Author    author    `json:"author"`
-								Body      string    `json:"body"`
-								CreatedAt time.Time `json:"createdAt"`
+								Author      author    `json:"author"`
+								Association string    `json:"authorAssociation"`
+								Body        string    `json:"body"`
+								CreatedAt   time.Time `json:"createdAt"`
 							} `json:"nodes"`
 						} `json:"comments"`
 					} `json:"nodes"`
@@ -315,19 +339,19 @@ func (c *Client) PRDetail(ctx context.Context, full string, number int) (PRDetai
 		}
 		return a.Login
 	}
-	out := PRDetail{Number: number, Draft: pr.IsDraft, Open: pr.State == "OPEN", HeadSHA: pr.HeadRefOid}
+	out := PRDetail{Number: number, Draft: pr.IsDraft, Open: pr.State == "OPEN", HeadSHA: pr.HeadRefOid, Body: pr.Body}
 	for _, n := range pr.Comments.Nodes {
-		out.Comments = append(out.Comments, Comment{Author: login(n.Author), Body: n.Body, At: n.CreatedAt})
+		out.Comments = append(out.Comments, Comment{Author: login(n.Author), Association: n.Association, Body: n.Body, At: n.CreatedAt})
 	}
 	for _, n := range pr.Reviews.Nodes {
 		if strings.TrimSpace(n.Body) != "" { // an approval with no text carries nothing to read
-			out.Comments = append(out.Comments, Comment{Author: login(n.Author), Body: n.Body, At: n.SubmittedAt})
+			out.Comments = append(out.Comments, Comment{Author: login(n.Author), Association: n.Association, Body: n.Body, At: n.SubmittedAt})
 		}
 	}
 	for _, t := range pr.ReviewThreads.Nodes {
 		more = more || t.Comments.PageInfo.HasNextPage
 		for _, n := range t.Comments.Nodes {
-			out.Comments = append(out.Comments, Comment{Author: login(n.Author), Body: n.Body, At: n.CreatedAt})
+			out.Comments = append(out.Comments, Comment{Author: login(n.Author), Association: n.Association, Body: n.Body, At: n.CreatedAt})
 		}
 	}
 	if more {

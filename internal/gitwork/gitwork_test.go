@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/secrets"
 )
@@ -227,5 +228,54 @@ func TestErrorsNeverContainTheToken(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "ghp_supersecret") || strings.Contains(err.Error(), r.basic()) {
 		t.Fatalf("token in error: %v", err)
+	}
+}
+
+func TestWorktreeSurvivesALeftoverFromAKilledSweep(t *testing.T) {
+	r := repo(t, remote(t))
+	if err := r.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	first := filepath.Join(root, "run_1")
+	if err := r.Worktree(ctx, first, "squad/ticket-1", "main"); err != nil {
+		t.Fatal(err)
+	}
+	// The Sweep dies without Remove; the Runner later deletes the directory
+	// but git still has the worktree registered.
+	if err := os.RemoveAll(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Worktree(ctx, filepath.Join(root, "run_2"), "squad/ticket-1", "main"); err != nil {
+		t.Fatalf("a leftover worktree blocks the branch: %v", err)
+	}
+}
+
+func TestDiffAgainstTheBaseIsBoundedOnACharacterBoundary(t *testing.T) {
+	r := repo(t, remote(t))
+	if err := r.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	wt := filepath.Join(root, "run_1")
+	if err := r.Worktree(ctx, wt, "squad/ticket-1", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "new.txt"), []byte(strings.Repeat("é", 500)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, changed, err := r.Commit(ctx, wt, "add", bot); err != nil || !changed {
+		t.Fatalf("%v %v", changed, err)
+	}
+	d, cut, err := r.Diff(ctx, wt, "main", 1<<20)
+	if err != nil || cut || !strings.Contains(d, "new.txt") {
+		t.Fatalf("%v %v %q", err, cut, d)
+	}
+	d, cut, err = r.Diff(ctx, wt, "main", 301) // lands inside a two-byte character
+	if err != nil || !cut || !utf8.ValidString(d) || len(d) > 301 {
+		t.Fatalf("%v cut=%v valid=%v len=%d", err, cut, utf8.ValidString(d), len(d))
+	}
+	if _, _, err := r.Diff(ctx, wt, "--evil", 10); err == nil {
+		t.Fatal("accepted a bad base name")
 	}
 }

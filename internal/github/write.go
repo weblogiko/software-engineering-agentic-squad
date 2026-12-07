@@ -92,3 +92,47 @@ func clip(s string) string {
 	}
 	return s[:cut] + "\n\n[truncated]"
 }
+
+// Issue is a Ticket's issue. Title and Body are untrusted.
+type Issue struct {
+	Number int
+	Title  string
+	Body   string
+	Open   bool
+}
+
+// maxIssueBody bounds what is read, so a huge issue cannot flood a prompt.
+const maxIssueBody = 20000
+
+// Issue reads one issue.
+func (c *Client) Issue(ctx context.Context, full string, number int) (Issue, error) {
+	owner, name, err := splitRepo(full)
+	if err != nil {
+		return Issue{}, err
+	}
+	resp, raw, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/%s/issues/%d", owner, name, number), nil)
+	if err != nil {
+		return Issue{}, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return Issue{}, c.apiError(resp, raw)
+	}
+	var in struct {
+		Number int    `json:"number"`
+		Title  string `json:"title"`
+		Body   string `json:"body"`
+		State  string `json:"state"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil || in.Number != number {
+		return Issue{}, fmt.Errorf("github: unexpected response reading an issue")
+	}
+	body := in.Body
+	if len(body) > maxIssueBody {
+		cut := maxIssueBody
+		for cut > 0 && body[cut]&0xC0 == 0x80 {
+			cut--
+		}
+		body = body[:cut] + "\n[truncated]"
+	}
+	return Issue{Number: in.Number, Title: in.Title, Body: body, Open: in.State == "open"}, nil
+}

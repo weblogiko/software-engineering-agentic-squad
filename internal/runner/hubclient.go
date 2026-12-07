@@ -140,3 +140,22 @@ func (c *HubClient) FinishSweep(ctx context.Context, sweepID, status string, sum
 func (c *HubClient) Event(ctx context.Context, e api.EventRequest) error {
 	return c.call(ctx, "POST", "/events", e, nil)
 }
+
+// StartRun asks the Hub for a Run lease. The Hub refuses (a coded error) when
+// the Agent is disabled, the Ticket is busy, the retry cap or daily budget is
+// reached, or the Run limit is hit.
+func (c *HubClient) StartRun(ctx context.Context, req api.RunStartRequest) (api.RunStartResponse, error) {
+	var out api.RunStartResponse
+	err := c.call(ctx, "POST", "/runs", req, &out)
+	return out, err
+}
+
+// RunHeartbeat renews a Run's lease.
+func (c *HubClient) RunHeartbeat(ctx context.Context, runID string) error {
+	return c.call(ctx, "POST", "/runs/"+runID+"/heartbeat", nil, nil)
+}
+
+// FinishRun records how a Run ended.
+func (c *HubClient) FinishRun(ctx context.Context, runID string, req api.RunFinishRequest) error {
+	return c.call(ctx, "POST", "/runs/"+runID+"/finish", req, nil)
+}
