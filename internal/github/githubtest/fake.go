@@ -88,8 +88,10 @@ type Issue struct {
 // comment. At is RFC 3339.
 type Comment struct {
 	Author string
-	Body   string
-	At     string
+	// Association is GitHub's authorAssociation (OWNER, MEMBER, NONE...).
+	Association string
+	Body        string
+	At          string
 }
 
 // PR is an open pull request.
@@ -406,6 +408,36 @@ func (f *Fake) graphql(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case strings.Contains(req.Query, "issue(number"):
+		owner, _ := req.Variables["owner"].(string)
+		name, _ := req.Variables["name"].(string)
+		number, _ := req.Variables["number"].(float64)
+		last, _ := req.Variables["n"].(float64)
+		repo := f.Repos[owner+"/"+name]
+		if repo == nil {
+			jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": nil}})
+			return
+		}
+		for _, is := range repo.Issues {
+			if is.Number != int(number) {
+				continue
+			}
+			cs := is.Comments
+			if last > 0 && len(cs) > int(last) {
+				cs = cs[len(cs)-int(last):]
+			}
+			nodes := []any{}
+			for _, c := range cs {
+				var a any
+				if c.Author != "" {
+					a = map[string]any{"login": c.Author}
+				}
+				nodes = append(nodes, map[string]any{"author": a, "authorAssociation": c.Association, "body": c.Body, "createdAt": orDefault(c.At, "2026-12-02T10:00:00Z")})
+			}
+			jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": map[string]any{"issue": map[string]any{"comments": map[string]any{"nodes": nodes}}}}})
+			return
+		}
+		jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": map[string]any{"issue": nil}}})
 	case strings.Contains(req.Query, "addProjectV2ItemById"):
 		proj, _ := req.Variables["project"].(string)
 		content, _ := req.Variables["content"].(string)
@@ -660,7 +692,7 @@ func (f *Fake) graphql(w http.ResponseWriter, r *http.Request) {
 				if c.Author != "" {
 					a = map[string]any{"login": c.Author}
 				}
-				out = append(out, map[string]any{"author": a, "body": c.Body, timeKey: c.At})
+				out = append(out, map[string]any{"author": a, "authorAssociation": c.Association, "body": c.Body, timeKey: c.At})
 			}
 			return out
 		}
