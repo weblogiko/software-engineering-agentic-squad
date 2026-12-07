@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/secrets"
 )
@@ -211,8 +212,35 @@ func (r *Repo) Worktree(ctx context.Context, path, branch, base string) error {
 	} else if _, err := r.git(ctx, r.Cache, "rev-parse", "--verify", "--quiet", start); err != nil {
 		return fmt.Errorf("gitwork: the base branch %q is not on the remote", base)
 	}
+	// A Sweep killed mid-Run leaves its worktree registered in the cache, and
+	// git then refuses "-B <branch>" because the branch looks checked out
+	// elsewhere. Pruning first forgets registrations whose directory is gone
+	// (the Runner clears those directories at the start of a Sweep).
+	_, _ = r.git(ctx, r.Cache, "worktree", "prune")
 	_, err := r.git(ctx, r.Cache, "worktree", "add", "--quiet", "-B", branch, path, start)
 	return err
+}
+
+// Diff returns the changes of the worktree's HEAD against the remote base
+// branch (three-dot: since the merge base), cut to at most max bytes on a
+// character boundary. truncated reports whether anything was cut. External
+// diff and textconv drivers are off so that no repo-chosen program runs.
+func (r *Repo) Diff(ctx context.Context, dir, base string, max int) (diff string, truncated bool, err error) {
+	if !ValidBranch(base) {
+		return "", false, fmt.Errorf("gitwork: bad branch name")
+	}
+	out, err := r.git(ctx, dir, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "refs/remotes/origin/"+base+"...HEAD")
+	if err != nil {
+		return "", false, err
+	}
+	if len(out) <= max {
+		return out, false, nil
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(out[cut]) {
+		cut--
+	}
+	return out[:cut], true, nil
 }
 
 // Remove deletes a worktree and its checkout. It is safe to call on a path

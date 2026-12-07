@@ -80,9 +80,13 @@ func runSweep(ctx context.Context, e *Env, args []string) error {
 	if tok, terr := secrets.Read(p.RunnerTokenFile); terr == nil {
 		w, werr := buildWorkers(e, p, host, tok)
 		if werr != nil {
-			return werr
+			// Degrade to a read-only Sweep instead of aborting: an abort would skip
+			// pre-flight, fetch and the lease, so the Hub would see nothing and the
+			// Operator's only signal would be the scheduler's stderr.
+			fmt.Fprintf(e.Stderr, "agents are off for this Sweep: %v\n", werr)
+		} else {
+			sw.Workers = w
 		}
-		sw.Workers = w
 	}
 	res, err := sw.Run(ctx)
 	if res.Skipped != "" {

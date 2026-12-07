@@ -23,7 +23,14 @@ const (
 )
 
 // stackTools are the commands an Implementation Agent may run without asking,
-// by repo stack. Everything else in Bash is denied.
+// by repo stack. Everything else in Bash is denied, but this is NOT a security
+// boundary: go test, build and vet run code the Agent wrote (a _test.go, a
+// -vettool), so granting them is granting arbitrary code execution inside the
+// sandbox. What that code can read or leak is limited only by the sandbox's
+// read denylist (the squad home and ~/.ssh), and anything it copies into the
+// worktree is committed and pushed. See ADR 0006: the read boundary needs to
+// become an allowlist, or Bash an explicit per-repo opt-in, before this is
+// enabled against a repo with secrets on the host.
 var stackTools = map[string][]string{
 	"go": {"Bash(go test:*)", "Bash(go build:*)", "Bash(go vet:*)", "Bash(gofmt:*)"},
 }
@@ -57,8 +64,12 @@ func buildWorkers(e *Env, p config.Paths, host config.Config, token secrets.Secr
 	if !filepath.IsAbs(cache) {
 		return nil, fmt.Errorf("the worktree cache %q must be an absolute path", cache)
 	}
+	// Compare with symlinks resolved: a cache that is a symlink into the squad
+	// home passes a lexical comparison. A path that does not exist yet is
+	// compared as written.
+	realCache := resolved(cache)
 	for _, d := range p.ProtectedPaths() {
-		if rel, err := filepath.Rel(d, cache); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if rel, err := filepath.Rel(resolved(d), realCache); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return nil, fmt.Errorf("the worktree cache %s is inside the squad home, which Agents may not read", cache)
 		}
 	}
@@ -89,4 +100,13 @@ func buildWorkers(e *Env, p config.Paths, host config.Config, token secrets.Secr
 		return &runner.Implementer{GH: gh, Git: git, Claude: impl, WorkRoot: work, LogDir: p.LogsDir, Who: who},
 			&runner.Reviewer{GH: gh, Git: git, Claude: tmpl, WorkRoot: work, LogDir: p.LogsDir}, nil
 	}}, nil
+}
+
+// resolved is path with symlinks resolved, or path itself when it cannot be
+// (for instance because it does not exist yet).
+func resolved(path string) string {
+	if r, err := filepath.EvalSymlinks(path); err == nil {
+		return r
+	}
+	return path
 }

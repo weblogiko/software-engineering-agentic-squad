@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,11 +18,19 @@ import (
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/trail"
 )
 
-// Agent names as the Hub's enabled_agents list and the Run Ledger know them.
-const (
-	AgentImplementation = "implementation-go"
-	AgentReviewer       = "reviewer"
-)
+// AgentReviewer is the Reviewer's name in the Hub's enabled_agents list and
+// the Run Ledger. For now one Reviewer serves every Stack; per-Stack Reviewers
+// (CONTEXT.md) come when a second Stack needs different review instructions.
+const AgentReviewer = "reviewer"
+
+// implementationAgent is the Run Ledger name of a Stack's Implementation
+// Agent, or "" when that Stack has none yet.
+func implementationAgent(stack string) string {
+	if stack == "go" {
+		return "implementation-go"
+	}
+	return ""
+}
 
 // DefaultMaxRuns bounds how many Agent Runs one Sweep starts.
 const DefaultMaxRuns = 3
@@ -39,6 +50,7 @@ type WorkSummary struct {
 	Waiting    int `json:"waiting"`
 	NeedsHuman int `json:"needs_human"`
 	Refused    int `json:"refused"`
+	Cancelled  int `json:"cancelled"` // stale reviews and Runs cut short by an interrupted Sweep or a lost lease
 	Failed     int `json:"failed"`
 }
 
@@ -68,6 +80,10 @@ func ticketOf(pr github.PR, d github.PRDetail, self, repo string) (Ticket, int, 
 
 const maxFeedback = 20000
 
+// runeStart reports whether b can begin a UTF-8 character (is not a
+// continuation byte).
+func runeStart(b byte) bool { return b&0xC0 != 0x80 }
+
 // feedbackFor gathers what the next Implementation Run must address: every
 // comment after the Runner's last push entry (the Reviewer's findings and
 // anything a human said). Untrusted text; it goes into a fence.
@@ -82,6 +98,7 @@ func feedbackFor(d github.PRDetail, self string, ci trail.CI) string {
 	if ci == trail.CIFailed {
 		b.WriteString("CI is failing on the current head of the branch. Find out why and fix it.\n\n")
 	}
+	var entries []string
 	for _, c := range d.Comments[start:] {
 		who := c.Author
 		if strings.EqualFold(who, self) {
@@ -89,16 +106,54 @@ func feedbackFor(d github.PRDetail, self string, ci trail.CI) string {
 				who = "the " + h.Agent + " (round " + strconv.Itoa(h.Round) + ")"
 			}
 		}
-		fmt.Fprintf(&b, "From %s:\n%s\n\n", who, strings.TrimSpace(c.Body))
-		if b.Len() > maxFeedback {
+		entries = append(entries, fmt.Sprintf("From %s:\n%s\n\n", who, strings.TrimSpace(c.Body)))
+	}
+	// Over budget, drop the oldest comments first: the latest word of a human
+	// matters most. An entry that alone exceeds the budget keeps its start,
+	// cut on a character boundary so the prompt stays valid UTF-8.
+	kept, size := 0, 0
+	for i := len(entries) - 1; i >= 0; i-- {
+		if size+len(entries[i]) > maxFeedback {
 			break
 		}
+		size += len(entries[i])
+		kept++
 	}
-	out := b.String()
-	if len(out) > maxFeedback {
-		out = out[:maxFeedback] + "\n[truncated]"
+	if kept == 0 && len(entries) > 0 {
+		last := entries[len(entries)-1]
+		cut := maxFeedback
+		for cut > 0 && !runeStart(last[cut]) {
+			cut--
+		}
+		b.WriteString(last[:cut] + "\n[truncated]")
+		return b.String()
 	}
-	return out
+	if kept < len(entries) {
+		b.WriteString("[earlier comments were left out]\n\n")
+	}
+	for _, e := range entries[len(entries)-kept:] {
+		b.WriteString(e)
+	}
+	return b.String()
+}
+
+// trustedComments drops comments from authors without write-level standing
+// on the repo, except the Runner's own. Anyone with a GitHub account can
+// comment on a public repo's PR, and a comment starts a paid Implementation
+// Run and reaches the Agent's prompt; fencing that text is not a control
+// (ADR 0002), so untrusted comments never reach routing or feedback.
+// Returns how many were dropped.
+func trustedComments(d *github.PRDetail, self string) (dropped int) {
+	kept := d.Comments[:0:0]
+	for _, c := range d.Comments {
+		if c.Trusted() || strings.EqualFold(c.Author, self) {
+			kept = append(kept, c)
+		} else {
+			dropped++
+		}
+	}
+	d.Comments = kept
+	return dropped
 }
 
 // work looks at every open squad PR of the active repos and does what routing
@@ -122,16 +177,28 @@ func (s *Sweep) work(ctx context.Context, sweepID string, gh *github.Client, act
 		return sum
 	}
 	started := 0
+	cleared := false
 	for _, repo := range active {
 		impl, rev, err := w.For(repo, stack[repo], gh)
 		if err != nil {
 			s.say("  [skip] %s: %s", repo, oneLine(err.Error()))
 			continue
 		}
-		prs, _, err := gh.OpenPRs(ctx, repo)
+		if !cleared {
+			// The Sweep lock means no other Sweep is running, so anything in the
+			// work root is left over from a Sweep that was killed mid-Run.
+			clearWorkRoot(impl.WorkRoot, s.Log)
+			cleared = true
+		}
+		prs, more, err := gh.OpenPRs(ctx, repo)
 		if err != nil {
 			s.say("  [skip] %s: %s", repo, oneLine(err.Error()))
 			continue
+		}
+		if more {
+			// OpenPRs returns one page. The least recently updated squad PRs
+			// are beyond it and are not looked at until the others close.
+			s.say("  [warn] %s has more open PRs than one read returns; the oldest were not looked at", repo)
 		}
 		for _, pr := range prs {
 			if ctx.Err() != nil || started >= max {
@@ -142,6 +209,7 @@ func (s *Sweep) work(ctx context.Context, sweepID string, gh *github.Client, act
 			}
 			sum.Looked++
 			d, err := gh.PRDetail(ctx, repo, pr.Number)
+			trustedComments(&d, viewer.Login)
 			var dec trail.Decision
 			switch {
 			case errors.Is(err, github.ErrTooLong):
@@ -160,12 +228,15 @@ func (s *Sweep) work(ctx context.Context, sweepID string, gh *github.Client, act
 			case trail.ActNeedsHuman:
 				sum.NeedsHuman++
 				s.say("  [needs-human] %s#%d: %s", repo, pr.Number, oneLine(dec.Reason))
+				// TODO: this repeats on every Sweep until a human acts. Once Sweeps
+				// are scheduled, emit it only when the PR's state changed.
 				s.event(ctx, "pr.needs-human", sweepID, repo+"#"+strconv.Itoa(pr.Number), dec.Reason)
 				continue
 			case trail.ActWait:
 				sum.Waiting++
 				continue
 			case trail.ActReviewer, trail.ActImplementation:
+				// The only two actions that fall through to start a Run.
 			default:
 				continue
 			}
@@ -182,25 +253,36 @@ func (s *Sweep) work(ctx context.Context, sweepID string, gh *github.Client, act
 			}
 			t.Title, t.Body = is.Title, is.Body
 
+			var status string
 			var stop bool
+			var onSuccess *int
 			if dec.Action == trail.ActReviewer {
-				ran, st := s.runReview(ctx, sweepID, rev, repo, pr, d, dec, t)
-				stop = st
-				if ran {
-					sum.Reviews++
-					started++
-				} else if !st {
-					sum.Refused++
-				}
+				status, stop = s.runReview(ctx, sweepID, rev, repo, pr, d, dec, t)
+				onSuccess = &sum.Reviews
 			} else {
-				ran, st := s.runRevision(ctx, sweepID, impl, repo, pr, d, dec, t, viewer.Login)
-				stop = st
-				if ran {
-					sum.Revisions++
-					started++
-				} else if !st {
+				agent := implementationAgent(stack[repo])
+				if agent == "" {
+					sum.Refused++
+					s.say("  [skip] %s#%d: no Implementation Agent for the %q stack yet", repo, pr.Number, stack[repo])
+					continue
+				}
+				status, stop = s.runRevision(ctx, sweepID, impl, agent, repo, pr, d, dec, t, viewer.Login)
+				onSuccess = &sum.Revisions
+			}
+			switch status {
+			case "": // the Hub refused, or could not be asked
+				if !stop {
 					sum.Refused++
 				}
+			case api.RunSucceeded:
+				started++
+				*onSuccess++
+			case api.RunCancelled:
+				started++
+				sum.Cancelled++
+			default:
+				started++
+				sum.Failed++
 			}
 			if stop {
 				s.say("  Not starting more Runs this Sweep.")
@@ -217,11 +299,12 @@ func (s *Sweep) event(ctx context.Context, kind, sweepID, ticket, msg string) {
 	_ = s.Hub.Event(ectx, api.EventRequest{Kind: kind, SweepID: sweepID, Ticket: ticket, Message: oneLine(msg)})
 }
 
-func (s *Sweep) runReview(ctx context.Context, sweepID string, rev *Reviewer, repo string, pr github.PR, d github.PRDetail, dec trail.Decision, t Ticket) (ran, stop bool) {
+func (s *Sweep) runReview(ctx context.Context, sweepID string, rev *Reviewer, repo string, pr github.PR, d github.PRDetail, dec trail.Decision, t Ticket) (status string, stop bool) {
 	return s.withRun(ctx, sweepID, t.Key, repo, AgentReviewer, rev.Claude.Model, func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
 		res, err := rev.Review(rctx, ReviewJob{
 			Repo: repo, Base: pr.BaseRef, Branch: pr.HeadRef, PR: pr.Number, HeadSHA: d.HeadSHA,
-			Round: max(dec.Round, 1), Ticket: t, RunID: runID,
+			Round:  max(dec.Round, 1), // routing gives round 0 before any trail entry exists
+			Ticket: t, RunID: runID,
 		})
 		if err != nil {
 			return failWith(res.Run, err), "", err
@@ -230,6 +313,9 @@ func (s *Sweep) runReview(ctx context.Context, sweepID string, rev *Reviewer, re
 		case Reviewed:
 			return res.Run.Finish(), "verdict " + res.Verdict, nil
 		case Stale:
+			// Recorded as cancelled, not failed: the Hub's retry cap counts failed
+			// and abandoned Runs only, and a branch that moved is not the Agent's
+			// fault.
 			f := res.Run.Finish()
 			f.Status, f.Error = api.RunCancelled, res.Detail
 			return f, "stale", nil
@@ -239,8 +325,8 @@ func (s *Sweep) runReview(ctx context.Context, sweepID string, rev *Reviewer, re
 	})
 }
 
-func (s *Sweep) runRevision(ctx context.Context, sweepID string, impl *Implementer, repo string, pr github.PR, d github.PRDetail, dec trail.Decision, t Ticket, self string) (ran, stop bool) {
-	return s.withRun(ctx, sweepID, t.Key, repo, AgentImplementation, impl.Claude.Model, func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
+func (s *Sweep) runRevision(ctx context.Context, sweepID string, impl *Implementer, agent, repo string, pr github.PR, d github.PRDetail, dec trail.Decision, t Ticket, self string) (status string, stop bool) {
+	return s.withRun(ctx, sweepID, t.Key, repo, agent, impl.Claude.Model, func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
 		res, err := impl.Implement(rctx, ImplementJob{
 			Repo: repo, Base: pr.BaseRef, Ticket: t, Branch: pr.HeadRef, PR: pr.Number,
 			Round: max(dec.Round, 1), Feedback: feedbackFor(d, self, ciFrom(d.Checks)), RunID: runID,
@@ -269,10 +355,21 @@ func failWith(r platform.RunResult, err error) api.RunFinishRequest {
 }
 
 // withRun takes a Run lease from the Hub, keeps it alive while do works, and
-// records the outcome. ran is false when the Hub refused; stop is true when
-// the refusal means no more Runs should start this Sweep.
+// records the outcome in the Run Ledger. status is the status recorded, or ""
+// when no Run started; stop is true when no more Runs should start this Sweep
+// (the Hub refused for a Sweep-wide reason, or could not be reached).
+//
+// Two contexts are in play. ctx belongs to the Sweep; rctx belongs to this Run
+// and is cancelled when do returns or when the heartbeat finds the lease gone.
+// The Run therefore ends in one of three ways, told apart by ctx:
+//   - do finished: its own result is recorded;
+//   - the Sweep was interrupted (ctx.Err() != nil): recorded cancelled, unless
+//     do had already succeeded, since its effects are then on GitHub;
+//   - the lease was lost (only rctx is cancelled): do fails, and FinishRun is
+//     expected to fail with a conflict because the Hub already marked the Run
+//     abandoned. That logged warning is expected, not a bug.
 func (s *Sweep) withRun(ctx context.Context, sweepID, ticket, repo, agent, model string,
-	do func(ctx context.Context, runID string) (api.RunFinishRequest, string, error)) (ran, stop bool) {
+	do func(ctx context.Context, runID string) (api.RunFinishRequest, string, error)) (status string, stop bool) {
 
 	start, err := s.Hub.StartRun(ctx, api.RunStartRequest{SweepID: sweepID, Ticket: ticket, Repo: repo, Agent: agent, Platform: "claude", Model: model})
 	if err != nil {
@@ -281,18 +378,22 @@ func (s *Sweep) withRun(ctx context.Context, sweepID, ticket, repo, agent, model
 			s.say("  [refused] %s %s: %s", agent, ticket, oneLine(he.Body.Reason+": "+he.Body.Detail))
 			switch he.Body.Reason {
 			case api.ReasonBudgetExhausted, api.ReasonConcurrency, api.ReasonSweepNotActive, api.ReasonAgentDisabled:
-				return false, true
+				return "", true
 			}
-			return false, false
+			return "", false // this Ticket only (busy, retry cap); try the next PR
 		}
 		s.Log.Warn("start run", "err", err)
 		s.say("  [skip] %s %s: could not start a Run: %s", agent, ticket, oneLine(err.Error()))
-		return false, IsHubCode(err, api.ErrPaused) || IsHubCode(err, api.ErrSweepActive)
+		// The Hub is unreachable or unwell: asking again for every PR would only
+		// repeat the failure.
+		return "", true
 	}
 	s.say("  [run] %s on %s (%s)", agent, ticket, start.ID)
 
 	rctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// Not joined: a heartbeat in flight when do returns can still race
+	// FinishRun below. That is harmless; it gets a conflict and exits.
 	go s.runHeartbeat(rctx, start.ID, time.Duration(start.HeartbeatIntervalSeconds)*time.Second, cancel)
 
 	fin, note, derr := do(rctx, start.ID)
@@ -300,7 +401,7 @@ func (s *Sweep) withRun(ctx context.Context, sweepID, ticket, repo, agent, model
 	if derr != nil {
 		s.Log.Warn("run", "agent", agent, "run", start.ID, "err", derr)
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && fin.Status != api.RunSucceeded {
 		fin.Status, fin.Error = api.RunCancelled, "the Sweep was interrupted"
 	}
 	if fin.Status == "" {
@@ -311,15 +412,36 @@ func (s *Sweep) withRun(ctx context.Context, sweepID, ticket, repo, agent, model
 	if err := s.Hub.FinishRun(fctx, start.ID, fin); err != nil {
 		s.Log.Warn("finish run", "run", start.ID, "err", err)
 	}
-	msg := fin.Status
+	var detail []string
 	if note != "" {
-		msg += " (" + note + ")"
+		detail = append(detail, note)
 	}
 	if fin.Error != "" {
-		msg += ": " + oneLine(fin.Error)
+		detail = append(detail, oneLine(fin.Error))
 	}
-	s.say("  [%s] %s on %s: %s", fin.Status, agent, ticket, msg)
-	return true, false
+	line := fmt.Sprintf("  [%s] %s on %s", fin.Status, agent, ticket)
+	if len(detail) > 0 {
+		line += ": " + strings.Join(detail, "; ")
+	}
+	s.say("%s", line)
+	return fin.Status, false
+}
+
+// clearWorkRoot removes worktree directories a killed Sweep left behind. Git
+// forgets their registrations the next time a worktree is added.
+func clearWorkRoot(root string, log *slog.Logger) {
+	if !filepath.IsAbs(root) || root == "/" {
+		return
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if err := os.RemoveAll(filepath.Join(root, e.Name())); err != nil && log != nil {
+			log.Warn("clear work root", "err", err)
+		}
+	}
 }
 
 func (s *Sweep) runHeartbeat(ctx context.Context, runID string, every time.Duration, stop context.CancelFunc) {
