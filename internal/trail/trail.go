@@ -1,0 +1,268 @@
+// Package trail is the PR Trail: the machine-readable header every Agent
+// comment starts with, and the deterministic routing that decides from a pull
+// request's state and its trail who acts next (decision 29). It has no I/O.
+//
+// Ticket, PR and comment text is untrusted (prompt injection). A header is
+// therefore believed only on a comment written by the Runner's own GitHub
+// login; anyone else's comment is just a human comment, whatever it contains.
+package trail
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Agent roles that write to a PR Trail.
+const (
+	Implementation = "implementation"
+	Reviewer       = "reviewer"
+)
+
+// Kinds of trail entry.
+const (
+	KindPush     = "push"     // Implementation pushed changes and asks for review
+	KindVerdict  = "verdict"  // Reviewer decided
+	KindQuestion = "question" // an Agent asks a human; waiting-for-reply
+)
+
+// Verdicts of a Reviewer.
+const (
+	Approved         = "approved"
+	ChangesRequested = "changes_requested"
+)
+
+const (
+	prefix = "<!-- squad:v1 "
+	suffix = " -->"
+)
+
+// Header is the first line of every Agent comment.
+type Header struct {
+	Agent   string // implementation or reviewer
+	Kind    string // push, verdict or question
+	Verdict string // for Kind verdict
+	Round   int    // review round this entry belongs to, from 1
+	SHA     string // the PR head the entry is about
+	Run     string // Run Ledger id
+}
+
+// Validate reports whether the header can be written.
+func (h Header) Validate() error {
+	switch h.Agent {
+	case Implementation, Reviewer:
+	default:
+		return fmt.Errorf("trail: unknown agent %q", h.Agent)
+	}
+	switch h.Kind {
+	case KindPush, KindQuestion:
+		if h.Verdict != "" {
+			return fmt.Errorf("trail: a %s entry has no verdict", h.Kind)
+		}
+	case KindVerdict:
+		if h.Agent != Reviewer {
+			return fmt.Errorf("trail: only the reviewer gives a verdict")
+		}
+		if h.Verdict != Approved && h.Verdict != ChangesRequested {
+			return fmt.Errorf("trail: unknown verdict %q", h.Verdict)
+		}
+	default:
+		return fmt.Errorf("trail: unknown kind %q", h.Kind)
+	}
+	if h.Round < 1 {
+		return fmt.Errorf("trail: round must be at least 1")
+	}
+	for _, v := range []string{h.SHA, h.Run} {
+		if strings.ContainsAny(v, " \t\r\n=<>\x00") {
+			return fmt.Errorf("trail: bad value %q", v)
+		}
+	}
+	return nil
+}
+
+// Format renders the header line.
+func (h Header) Format() (string, error) {
+	if err := h.Validate(); err != nil {
+		return "", err
+	}
+	parts := []string{"agent=" + h.Agent, "kind=" + h.Kind}
+	if h.Verdict != "" {
+		parts = append(parts, "verdict="+h.Verdict)
+	}
+	parts = append(parts, "round="+strconv.Itoa(h.Round))
+	if h.SHA != "" {
+		parts = append(parts, "sha="+h.SHA)
+	}
+	if h.Run != "" {
+		parts = append(parts, "run="+h.Run)
+	}
+	return prefix + strings.Join(parts, " ") + suffix, nil
+}
+
+// Parse reads the header from the first line of a comment body. It reports
+// false if the body does not start with a valid header.
+func Parse(body string) (Header, bool) {
+	line, _, _ := strings.Cut(strings.TrimLeft(body, " \t\r\n"), "\n")
+	line = strings.TrimRight(line, " \t\r")
+	if !strings.HasPrefix(line, prefix) || !strings.HasSuffix(line, suffix) {
+		return Header{}, false
+	}
+	var h Header
+	for _, kv := range strings.Fields(strings.TrimSuffix(strings.TrimPrefix(line, prefix), suffix)) {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			return Header{}, false
+		}
+		switch k {
+		case "agent":
+			h.Agent = v
+		case "kind":
+			h.Kind = v
+		case "verdict":
+			h.Verdict = v
+		case "round":
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return Header{}, false
+			}
+			h.Round = n
+		case "sha":
+			h.SHA = v
+		case "run":
+			h.Run = v
+		default:
+			return Header{}, false
+		}
+	}
+	if h.Validate() != nil {
+		return Header{}, false
+	}
+	return h, true
+}
+
+// Comment is one PR comment, oldest first in a Trail.
+type Comment struct {
+	Author string
+	Body   string
+	At     time.Time
+}
+
+// CI is the state of the PR's checks on its current head.
+type CI string
+
+const (
+	CIGreen   CI = "green"
+	CIFailed  CI = "failed"
+	CIPending CI = "pending"
+	CINone    CI = "none" // the repo reports no checks
+)
+
+// MaxRounds is how many times a Reviewer may request changes before a human
+// must step in (decision 29).
+const MaxRounds = 3
+
+// PR is what routing needs to know about a pull request.
+type PR struct {
+	Draft      bool
+	HeadSHA    string
+	CI         CI
+	NeedsHuman bool // the Ticket carries needs-human
+	Comments   []Comment
+}
+
+// Actions the router can choose.
+const (
+	ActNone           = "none"           // not a squad PR, or nothing to do
+	ActReviewer       = "reviewer"       // launch the Reviewer
+	ActImplementation = "implementation" // launch the Implementation Agent
+	ActWait           = "wait"           // wait for a human or for CI
+	ActNeedsHuman     = "needs-human"    // stop and ask a human
+)
+
+// Decision is the routing result.
+type Decision struct {
+	Action string
+	Reason string
+	Round  int // the review round the next Run belongs to
+}
+
+// Route decides who acts next on a PR. self is the Runner's own GitHub login:
+// only its comments are trusted to carry a header. Route is deterministic and
+// never reads comment text beyond the header.
+func Route(pr PR, self string) Decision {
+	if self == "" {
+		return Decision{Action: ActNone, Reason: "the Runner's login is unknown"}
+	}
+	if pr.NeedsHuman {
+		return Decision{Action: ActNone, Reason: "the Ticket is marked needs-human"}
+	}
+	if pr.Draft {
+		return Decision{Action: ActNone, Reason: "the PR is a draft"}
+	}
+
+	var last *Header // newest trusted entry
+	lastIdx := -1
+	changes := 0
+	for i, c := range pr.Comments {
+		if !strings.EqualFold(c.Author, self) {
+			continue
+		}
+		h, ok := Parse(c.Body)
+		if !ok {
+			continue
+		}
+		hh := h
+		last, lastIdx = &hh, i
+		if h.Kind == KindVerdict && h.Verdict == ChangesRequested {
+			changes++
+		}
+	}
+	if last == nil {
+		return Decision{Action: ActNone, Reason: "no squad entry in the trail; not a squad PR"}
+	}
+	round := changes + 1
+
+	// A comment from anyone else after the newest entry is a human reply.
+	for _, c := range pr.Comments[lastIdx+1:] {
+		if !strings.EqualFold(c.Author, self) {
+			return Decision{Action: ActImplementation, Round: round, Reason: "a human commented after the last squad entry"}
+		}
+	}
+
+	switch {
+	case last.Kind == KindQuestion:
+		return Decision{Action: ActWait, Round: round, Reason: "waiting for a human to answer the question"}
+
+	case last.Agent == Implementation: // a push asking for review
+		switch pr.CI {
+		case CIPending:
+			return Decision{Action: ActWait, Round: round, Reason: "waiting for CI to finish"}
+		case CIFailed:
+			return Decision{Action: ActImplementation, Round: round, Reason: "CI is failing on the pushed changes"}
+		}
+		return Decision{Action: ActReviewer, Round: round, Reason: "changes pushed; ready for review"}
+
+	case last.Verdict == ChangesRequested:
+		if changes >= MaxRounds {
+			return Decision{Action: ActNeedsHuman, Round: round,
+				Reason: fmt.Sprintf("the Reviewer requested changes %d times; a human must decide", changes)}
+		}
+		return Decision{Action: ActImplementation, Round: round, Reason: "the Reviewer requested changes"}
+
+	default: // approved
+		if last.SHA != pr.HeadSHA {
+			return Decision{Action: ActReviewer, Round: round, Reason: "commits were pushed after the approval; it no longer applies"}
+		}
+		switch pr.CI {
+		case CIGreen:
+			return Decision{Action: ActWait, Round: round, Reason: "approved with green CI; waiting for a human to merge"}
+		case CIPending:
+			return Decision{Action: ActWait, Round: round, Reason: "approved; waiting for CI to finish"}
+		case CIFailed:
+			return Decision{Action: ActImplementation, Round: round, Reason: "approved, but CI is failing"}
+		default:
+			return Decision{Action: ActNeedsHuman, Round: round, Reason: "approved, but the repo reports no CI checks, so the approval cannot count; a human must confirm"}
+		}
+	}
+}
