@@ -145,7 +145,7 @@ func TestSweepSendsAReviewersChangeRequestThroughTheArchitectGateBeforeImplement
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"rewrite the module", "add a test only", "accepted list is authoritative"} {
+	for _, want := range []string{"rewrite the module", "add a test only", "it is authoritative", "<gate-"} {
 		if !strings.Contains(string(prompt), want) {
 			t.Errorf("the Implementation prompt lacks %q:\n%s", want, prompt)
 		}
@@ -180,8 +180,17 @@ func TestSweepWaitsForAHumanWhenTheArchitectDeclinesAHumanComment(t *testing.T) 
 	if code := w.sweep(); code != 0 {
 		t.Fatalf("exit %d\n%s\n%s", code, w.out, w.err)
 	}
-	if !strings.Contains(w.out.String(), "0 review(s), 0 revision(s), 1 waiting") {
+	if !strings.Contains(w.out.String(), "0 review(s), 0 revision(s), 0 waiting, 1 need a human") {
 		t.Fatalf("%s", w.out)
+	}
+	// The Hub is told, every Sweep, so the PR stays on its Needs Human page.
+	if got := w.rows(`SELECT count(*) FROM events WHERE kind = 'pr.needs-human' AND ticket = 'acme/api#1'`); got[0] != "1" {
+		t.Fatalf("pr.needs-human events: %v", got)
+	}
+	// The gate entry says how far the Architect had read, so a comment posted
+	// while it worked is not taken as judged.
+	if !strings.Contains(c[len(c)-1].Body, " covers=") {
+		t.Fatalf("the gate entry does not record what it covered:\n%s", c[len(c)-1].Body)
 	}
 	if got := strings.Join(w.rows(`SELECT agent, status FROM runs`), ","); got != "architect|succeeded" {
 		t.Fatalf("ledger: %v", got)

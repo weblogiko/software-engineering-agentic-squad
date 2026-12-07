@@ -45,6 +45,11 @@ type Sweep struct {
 	Workers *Workers
 
 	viewer string // the Runner's GitHub login, read on first use (selfLogin)
+	// snap is the Board as last read this Sweep; a started Run invalidates it
+	// (boardNow). freshReads counts the Tickets re-read before a Run this
+	// Sweep (freshTicket).
+	snap       boardSnapshot
+	freshReads int
 }
 
 // Summary is what a Sweep fetched. It holds counts only: Ticket and PR text is

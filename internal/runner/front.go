@@ -62,15 +62,15 @@ func (s *Sweep) dispatchTickets(ctx context.Context, sweepID string, gh *github.
 	for _, r := range cfg.Repos {
 		stacks[r.FullName] = r.Stack
 	}
-	cands := candidatesFrom(items, cfg.Board.Columns, stacks, active)
-	// Tickets already in Needs Human are announced to the Hub every Sweep, as
-	// PRs are, so its Needs Human page keeps listing them until a human acts
-	// (a Ticket moved there during this Sweep is announced when it is moved).
-	for _, c := range cands {
-		if c.NeedsHuman {
-			s.event(ctx, EventTicketNeedsHuman, sweepID, c.Ref, "the card is in Needs Human")
-		}
+	// Tickets already in Needs Human are announced to the Hub every Sweep by
+	// work, ahead of any Run, so that this function being skipped does not
+	// drop them from the Hub's page.
+	self := s.selfLogin(ctx, gh)
+	if self == "" {
+		s.say("  [skip] Tickets: the Runner's GitHub login is unknown, so no Ticket's author can be checked")
+		return
 	}
+	cands := s.authoredByTheTrusted(candidatesFrom(items, cfg.Board.Columns, stacks, active), items, self)
 	s.readThreads(ctx, gh, cands, *started) // marks Tickets waiting for a human reply
 	plan := obviousPlan(cands)
 	accepted, rejected := dispatch.Validate(plan, dispatch.World{Candidates: cands, Enabled: cfg.EnabledAgents, ActiveRepos: active})
@@ -156,6 +156,30 @@ func (s *Sweep) dispatchTickets(ctx context.Context, sweepID string, gh *github.
 			return
 		}
 	}
+}
+
+// authoredByTheTrusted drops the Tickets whose issue was opened by someone who
+// is not authorised (the Runner's own login, or OWNER, MEMBER or COLLABORATOR).
+// Such a Ticket gets no PM, PO, Architect or Implementation Run, ever, and no
+// comment changes that. The author rides on the Board read (github.Item), so
+// refusing one costs no request. Cards already in Needs Human are not
+// dispatched anyway and are kept here so that nothing else changes for them.
+func (s *Sweep) authoredByTheTrusted(cands []dispatch.Candidate, items []github.Item, self string) []dispatch.Candidate {
+	trusted := map[string]bool{}
+	for _, it := range items {
+		trusted[ticketRef(it)] = it.AuthorTrusted(self)
+	}
+	out := cands[:0:0]
+	for _, c := range cands {
+		if !trusted[c.Ref] {
+			if len(c.Allowed()) == 1 {
+				s.say("  [not dispatched] %s: the author is not trusted", c.Ref)
+			}
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // runFirst is the first Implementation Run on a Ticket: no PR exists yet, so

@@ -1,6 +1,9 @@
 package trail
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func gate(v string, round int, sha string) *Header {
 	return &Header{Agent: Architect, Kind: KindGate, Verdict: v, Round: round, SHA: sha}
@@ -54,9 +57,9 @@ func TestRouteWithArchitectGate(t *testing.T) {
 		{"gate go after the request goes to implementation", func(t *testing.T) PR {
 			return crs(t, 1, c(t, bot, gate(Go, 2, "a"), ""))
 		}, ActImplementation, 2},
-		{"gate no_go after the request waits for a human", func(t *testing.T) PR {
+		{"gate no_go after the request needs a human (the Hub lists it)", func(t *testing.T) PR {
 			return crs(t, 1, c(t, bot, gate(NoGo, 2, "a"), ""))
-		}, ActWait, 2},
+		}, ActNeedsHuman, 2},
 		{"a human comment after gate go is a new request", func(t *testing.T) PR {
 			return crs(t, 1, c(t, bot, gate(Go, 2, "a"), ""), c(t, "alice", nil, "also this"))
 		}, ActArchitect, 2},
@@ -118,7 +121,73 @@ func TestRouteWithoutTheGateOptionIsUnchanged(t *testing.T) {
 	}
 	// A gate already in the trail is honoured even when the option is off.
 	pr = PR{CI: CIGreen, HeadSHA: "a", Comments: []Comment{c(t, bot, verdict(ChangesRequested, 1, "a"), ""), c(t, bot, gate(NoGo, 2, "a"), "")}}
-	if d := Route(pr, bot); d.Action != ActWait {
+	if d := Route(pr, bot); d.Action != ActNeedsHuman {
+		t.Errorf("%+v", d)
+	}
+}
+
+func TestCoversRoundTripsInTheHeader(t *testing.T) {
+	at := time.Date(2026, 12, 6, 10, 30, 5, 0, time.UTC)
+	h := Header{Agent: Architect, Kind: KindGate, Verdict: Go, Round: 1, SHA: "abc", Run: "r1", Covers: at}
+	s, err := h.Format()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := Parse(s); !ok || !got.Covers.Equal(at) {
+		t.Fatalf("%q: %+v %v", s, got, ok)
+	}
+	if _, ok := Parse("<!-- squad:v1 agent=architect kind=gate verdict=go round=1 covers=yesterday -->"); ok {
+		t.Fatal("a bad covers value was accepted")
+	}
+}
+
+// A gate Run takes minutes. A human comment posted meanwhile lands before the
+// gate entry in the trail, but the Architect never read it.
+func TestAHumanCommentPostedWhileAGateRanIsNotJudged(t *testing.T) {
+	t0 := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	at := func(c Comment, min int) Comment { c.At = t0.Add(time.Duration(min) * time.Minute); return c }
+	g := func(v string, covers int) *Header {
+		h := gate(v, 2, "a")
+		h.Covers = t0.Add(time.Duration(covers) * time.Minute)
+		return h
+	}
+	for _, v := range []string{Go, NoGo} {
+		pr := PR{CI: CIGreen, HeadSHA: "a", Comments: []Comment{
+			at(c(t, bot, push(1, "a"), ""), 0),
+			at(c(t, bot, verdict(ChangesRequested, 1, "a"), ""), 1),
+			at(c(t, "alice", nil, "actually, also rename x"), 3), // posted during the gate Run
+			at(c(t, bot, g(v, 1), ""), 5),                        // the gate had read up to minute 1
+		}}
+		if d := Route(pr, bot, WithArchitectGate()); d.Action != ActArchitect {
+			t.Errorf("gate %s: the unread comment was treated as judged: %+v", v, d)
+		}
+		if d := Route(pr, bot); d.Action != ActImplementation {
+			t.Errorf("gate %s without the gate option: %+v", v, d)
+		}
+		// With the comment inside what the gate read, the gate stands.
+		pr.Comments[3] = at(c(t, bot, g(v, 3), ""), 5)
+		want := ActImplementation
+		if v == NoGo {
+			want = ActNeedsHuman
+		}
+		if d := Route(pr, bot, WithArchitectGate()); d.Action != want {
+			t.Errorf("gate %s covering the comment: %+v", v, d)
+		}
+	}
+	// The same for a verdict: an approval does not cover a comment it never read.
+	v := verdict(Approved, 1, "a")
+	v.Covers = t0
+	pr := PR{CI: CIGreen, HeadSHA: "a", Comments: []Comment{
+		at(c(t, bot, push(1, "a"), ""), 0),
+		at(c(t, "alice", nil, "wait, one more thing"), 2),
+		at(c(t, bot, v, ""), 4),
+	}}
+	if d := Route(pr, bot, WithArchitectGate()); d.Action != ActArchitect {
+		t.Errorf("%+v", d)
+	}
+	// An entry that does not say how far it read keeps the old behaviour.
+	pr.Comments[2] = at(c(t, bot, verdict(Approved, 1, "a"), ""), 4)
+	if d := Route(pr, bot, WithArchitectGate()); d.Action != ActWait {
 		t.Errorf("%+v", d)
 	}
 }

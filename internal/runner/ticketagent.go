@@ -46,13 +46,18 @@ const maxArchitectAsks = 2
 // kindAskArchitect is the marker kind of the PO's question for the Architect.
 const kindAskArchitect = "ask-architect"
 
-// architectAsks counts how many times the PO has already asked the Architect
-// in this conversation (within the window the Runner read).
+// architectAsks counts how many times the PO has asked the Architect since a
+// human last spoke (within the window the Runner read). The cap exists to stop
+// an unattended loop, so a human comment, whether an answer or a card moved
+// back to Refining with a note, starts the count again.
 func architectAsks(thread []ThreadComment) int {
 	n := 0
 	for _, c := range thread {
-		if c.Squad && c.Kind == kindAskArchitect {
+		switch {
+		case c.Squad && c.Kind == kindAskArchitect:
 			n++
+		case !c.Squad:
+			n = 0
 		}
 	}
 	return n
@@ -67,7 +72,8 @@ func bestEffortCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 
 // trustedThread keeps what may reach an Agent's prompt: comments by the Runner
 // itself and by OWNER, MEMBER or COLLABORATOR humans. Comments by anyone else
-// are dropped, as trustedComments does for PRs.
+// are dropped. github.Client already drops them where it reads, so this holds
+// the same rule a second time for any caller that built the comments another way.
 func trustedThread(cs []github.Comment, self string) []ThreadComment {
 	var out []ThreadComment
 	for _, c := range cs {

@@ -12,20 +12,17 @@ import (
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/github"
 )
 
-// threadWindow is how many recent comments of a Ticket are read.
-const threadWindow = 30
+// threadWindow is how many recent comments of a Ticket are read: the newest
+// 30 by authorised authors (see github.Comment.Authorised). Strangers'
+// comments are dropped while the conversation is read, so no flood of them can
+// push an Agent's question or a human's answer out of the window.
+const threadWindow = github.TrustedWindow
 
 // waitingIn reports whether a Ticket's recent comments end with an Agent
-// waiting for a human. It fails closed on a full window: if the window holds
-// no comment that counts (the Runner's or a trusted human's), thirty
-// untrusted comments may have pushed the Agent's question out of view, and
-// the Ticket is treated as waiting. A trusted human comment later lifts that.
+// waiting for a human. The comments are the authorised ones only, so there is
+// no window full of strangers to fail closed on: what is last is what counts.
 func waitingIn(cs []github.Comment, self string) bool {
-	dc := dispatchComments(cs)
-	if dispatch.WaitingForReply(dc, self) {
-		return true
-	}
-	return len(cs) >= threadWindow && !dispatch.HasCounted(dc, self)
+	return dispatch.WaitingForReply(dispatchComments(cs), self)
 }
 
 // readThreads reads the conversation of every Ticket in Refining that an Agent
@@ -60,7 +57,7 @@ func (s *Sweep) readThreads(ctx context.Context, gh *github.Client, cands []disp
 		}
 		repo := dispatch.RepoOf(c.Ref)
 		n, _ := strconv.Atoi(c.Ref[strings.LastIndex(c.Ref, "#")+1:])
-		cs, err := gh.IssueComments(ctx, repo, n, threadWindow)
+		cs, err := gh.IssueComments(ctx, repo, n, self)
 		if err != nil || self == "" {
 			c.WaitingForReply = true
 			s.say("  [skip] %s: its comments cannot be read", c.Ref)
@@ -116,6 +113,34 @@ type freshTicket struct {
 	Item   github.Item     // the card as it is now
 }
 
+// freshReadsPerRun bounds how many Tickets a Sweep re-reads (freshTicket) per
+// Run it may start. A Ticket the Hub then refuses (retry cap, busy) costs its
+// reads and no Run, so without a bound a Board full of them would cost
+// requests on every Sweep, forever. Stranger-authored Tickets never get this
+// far: they are dropped from the plan by their card (dispatchTickets).
+const freshReadsPerRun = 4
+
+// boardNow is the Board as it is now, read at most once between Runs: a Run
+// can move cards, so Runs invalidate it (withRun), and Tickets skipped for
+// other reasons share one read.
+func (s *Sweep) boardNow(ctx context.Context, gh *github.Client, board *github.Project) ([]github.Item, error) {
+	if s.snap.ok {
+		return s.snap.items, nil
+	}
+	items, _, err := gh.ListItems(ctx, board.ID, maxItems)
+	if err != nil {
+		return nil, err
+	}
+	s.snap.items, s.snap.ok = items, true
+	return items, nil
+}
+
+// boardSnapshot is the last read of the Board and whether it is still valid.
+type boardSnapshot struct {
+	items []github.Item
+	ok    bool
+}
+
 // freshTicket re-reads the Ticket, its card and its conversation right before
 // a Run and says whether the entry still stands. The plan was made from reads
 // taken at the start of the Sweep, and earlier Runs in the same Sweep take
@@ -124,31 +149,45 @@ type freshTicket struct {
 // from this read, never from the earlier one.
 //
 // It also holds the line on who wrote the Ticket. Fencing an issue's text in a
-// prompt is not a control (ADR 0002), so a Ticket opened by someone who is
-// neither the Runner nor trusted (github.Comment.Trusted's rule) gets no
-// Agent, unless a trusted human has commented on it: a maintainer adopting a
-// stranger's issue by commenting is the intended unlock. Limit: the issue
-// body can still be edited after a human adopted it or moved the card to Ready;
-// GitHub offers no cheap "edited since" signal, so that is not guarded here.
+// prompt is not a control (ADR 0002), so a Ticket whose author is not
+// authorised (github.Issue.AuthorTrusted: the Runner's own login, or OWNER,
+// MEMBER or COLLABORATOR) never gets an Agent. No comment changes that: a
+// maintainer who wants a stranger's idea worked on files their own issue. The
+// check is the first thing after the issue is read, ahead of the comments and
+// the Board, so a refusal is cheap; and the number of re-reads a Sweep makes is
+// bounded by its Run allowance (freshReadsPerRun).
 //
 // Nothing printed names Ticket text; refusals print counts and refs only.
 func (s *Sweep) freshTicket(ctx context.Context, gh *github.Client, board *github.Project, cfg api.ConfigBody, e dispatch.Entry, itemID string, sum *WorkSummary) (freshTicket, bool) {
+	if s.freshReads >= freshReadsPerRun*s.maxRuns() {
+		s.say("  [skip] %s: this Sweep has re-read enough Tickets; it will be looked at next Sweep", e.Ticket)
+		return freshTicket{}, false
+	}
+	s.freshReads++
 	repo := dispatch.RepoOf(e.Ticket)
 	n, _ := strconv.Atoi(e.Ticket[strings.LastIndex(e.Ticket, "#")+1:])
+	self := s.selfLogin(ctx, gh)
+	if self == "" {
+		s.say("  [skip] %s: the Runner's login is unknown", e.Ticket)
+		return freshTicket{}, false
+	}
 	is, err := gh.Issue(ctx, repo, n)
 	if err != nil || !is.Open {
 		sum.Failed++
 		s.say("  [skip] %s: the Ticket cannot be read or is closed", e.Ticket)
 		return freshTicket{}, false
 	}
-	self := s.selfLogin(ctx, gh)
-	cs, cerr := gh.IssueComments(ctx, repo, n, threadWindow)
-	if cerr != nil || self == "" {
+	if !is.AuthorTrusted(self) {
+		s.say("  [not dispatched] %s: the author is not trusted", e.Ticket)
+		return freshTicket{}, false
+	}
+	cs, cerr := gh.IssueComments(ctx, repo, n, self)
+	if cerr != nil {
 		s.say("  [skip] %s: its comments cannot be read", e.Ticket)
 		return freshTicket{}, false
 	}
 	// The card: still in a Stage and Role this Agent acts on, not waiting.
-	items, _, err := gh.ListItems(ctx, board.ID, maxItems)
+	items, err := s.boardNow(ctx, gh, board)
 	if err != nil {
 		s.say("  [skip] %s: the Board cannot be read", e.Ticket)
 		return freshTicket{}, false
@@ -180,22 +219,7 @@ func (s *Sweep) freshTicket(ctx context.Context, gh *github.Client, board *githu
 		s.say("  [skip] %s: it changed since the Sweep began and no longer needs the %s", e.Ticket, e.Agent)
 		return freshTicket{}, false
 	}
-	if !is.AuthorTrusted() && !strings.EqualFold(is.Author, self) && !adopted(cs, self) {
-		s.say("  [not dispatched] %s: the author is not trusted", e.Ticket)
-		return freshTicket{}, false
-	}
 	return freshTicket{Ticket: Ticket{Key: e.Ticket, Title: is.Title, Body: is.Body}, Thread: trustedThread(cs, self), Item: item}, true
-}
-
-// adopted reports whether a trusted human other than the Runner has commented:
-// the maintainer's way to say a stranger's Ticket may be worked on.
-func adopted(cs []github.Comment, self string) bool {
-	for _, c := range cs {
-		if c.Trusted() && !strings.EqualFold(c.Author, self) {
-			return true
-		}
-	}
-	return false
 }
 
 // dispatchPO runs the Product Owner on one Ticket in Refining.
@@ -251,6 +275,17 @@ func (s *Sweep) dispatchArchitect(ctx context.Context, sweepID string, gh *githu
 		return
 	}
 	job := ArchitectJob{Repo: repo, Base: info.DefaultBranch, Ticket: ft.Ticket, Comments: ft.Thread, Board: *board, Columns: cfg.Board.Columns, ItemID: itemID}
+	// The Architect judges a trusted request and its answer is an opinion a
+	// human reads, so it may see the whole conversation, strangers' comments
+	// labelled as context only. Best effort: without it the Architect still has
+	// the trusted conversation. (The gate on a PR does not get this: its
+	// "accepted list" becomes instructions for the Implementation Agent, so
+	// words of strangers stay out of its prompt.)
+	if n, err := strconv.Atoi(e.Ticket[strings.LastIndex(e.Ticket, "#")+1:]); err == nil {
+		if full, err := gh.IssueThreadFull(ctx, repo, n, s.selfLogin(ctx, gh)); err == nil {
+			job.Context = full
+		}
+	}
 	var needsHuman bool
 	status, stop := s.withRun(ctx, sweepID, e.Ticket, repo, dispatch.AgentArchitect, arch.Claude.Model, func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
 		job.RunID = runID

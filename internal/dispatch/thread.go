@@ -77,10 +77,12 @@ func validKind(k string) bool {
 // with an Agent waiting for a human. Only two kinds of comment count: the
 // Runner's own (author self) and trusted humans'; every other comment is
 // ignored, so a stranger can neither wake a waiting Ticket nor stop one from
-// being asked again. The last counted comment decides: an Agent comment of
-// kind ask (or ready-for-human) means waiting; anything else, including a
-// trusted human comment without a squad marker, means a human has replied. A
-// comment by self without a marker is a human using the Runner's account.
+// being asked again. (The Runner's reads already drop strangers' comments
+// before they get here; this is the same rule held a second time.) The last
+// counted comment decides: an Agent comment of a kind in waitsForHuman (ask,
+// ready-for-human, refine) means waiting; anything else, including a trusted
+// human comment without a squad marker, means a human has replied. A comment
+// by self without a marker is a human using the Runner's account.
 func WaitingForReply(comments []Comment, self string) bool {
 	for i := len(comments) - 1; i >= 0; i-- {
 		c := comments[i]
@@ -100,19 +102,6 @@ func WaitingForReply(comments []Comment, self string) bool {
 		// reply, which is the safe outcome: it can wake a Ticket, never hold
 		// or forge one. This is the anti-forgery rule.
 		return false
-	}
-	return false
-}
-
-// HasCounted reports whether any comment would count for WaitingForReply:
-// one by the Runner or by a trusted human. A caller that read only a window of
-// recent comments uses it to tell "nothing waiting" from "the window holds
-// only comments that do not count, so the deciding comment may lie outside it".
-func HasCounted(comments []Comment, self string) bool {
-	for _, c := range comments {
-		if c.Trusted || (self != "" && strings.EqualFold(c.Author, self)) {
-			return true
-		}
 	}
 	return false
 }

@@ -20,9 +20,16 @@ func TestIssueReadsItsAuthorAndAssociation(t *testing.T) {
 		trust  bool
 	}{1: {"owner-user", true}, 2: {"mallory", false}, 3: {"bob", true}} {
 		is, err := c.Issue(ctx, "acme/api", n)
-		if err != nil || is.Author != want.author || is.AuthorTrusted() != want.trust {
+		if err != nil || is.Author != want.author || is.AuthorTrusted("squad-bot") != want.trust {
 			t.Errorf("#%d: %+v %v", n, is, err)
 		}
+	}
+}
+
+func TestTheRunnersOwnLoginIsAnAuthorisedIssueAuthor(t *testing.T) {
+	is := github.Issue{Author: "Squad-Bot", Association: "NONE"}
+	if !is.AuthorTrusted("squad-bot") || is.AuthorTrusted("someone-else") || is.AuthorTrusted("") {
+		t.Fatal("the Runner's own login is the one exception to the association rule")
 	}
 }
 

@@ -22,9 +22,3 @@ func TestAHumanCannotForgeAnAgentQuestionWithAMarker(t *testing.T) {
 		t.Fatal("a human's marker held the Ticket")
 	}
 }
-
-func TestHasCountedSeesOnlyTheRunnerAndTrustedHumans(t *testing.T) {
-	if HasCounted([]Comment{{Author: "troll"}}, "bot") || !HasCounted([]Comment{{Author: "troll"}, {Author: "Bot"}}, "bot") || !HasCounted([]Comment{{Author: "a", Trusted: true}}, "bot") {
-		t.Fatal("HasCounted")
-	}
-}

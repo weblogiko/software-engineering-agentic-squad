@@ -54,6 +54,12 @@ type Header struct {
 	Round   int    // review round this entry belongs to, from 1
 	SHA     string // the PR head the entry is about
 	Run     string // Run Ledger id
+	// Covers is the time of the newest comment the Agent had in front of it
+	// when its Run was routed (verdict and gate entries). A Run takes minutes,
+	// and a human comment posted meanwhile lands before the entry in the trail
+	// without having been read; Route compares it with Covers and does not
+	// treat that comment as judged. Zero means the entry does not say.
+	Covers time.Time
 }
 
 // Validate reports whether the header can be written.
@@ -112,6 +118,9 @@ func (h Header) Format() (string, error) {
 	if h.SHA != "" {
 		parts = append(parts, "sha="+h.SHA)
 	}
+	if !h.Covers.IsZero() {
+		parts = append(parts, "covers="+h.Covers.UTC().Format(time.RFC3339))
+	}
 	if h.Run != "" {
 		parts = append(parts, "run="+h.Run)
 	}
@@ -147,6 +156,12 @@ func Parse(body string) (Header, bool) {
 			h.Round = n
 		case "sha":
 			h.SHA = v
+		case "covers":
+			t, err := time.Parse(time.RFC3339, v)
+			if err != nil {
+				return Header{}, false
+			}
+			h.Covers = t
 		case "run":
 			h.Run = v
 		default:
@@ -265,10 +280,29 @@ func Route(pr PR, self string, opts ...Option) Decision {
 	// a human's. That includes a comment from the Runner's own account without
 	// a header: the Runner's token is often the user's own login, and the user
 	// must still be heard.
+	//
+	// A verdict or a gate entry also says how far its Agent had read (Covers).
+	// A human comment that landed before the entry but after that time was
+	// posted while the Agent worked and has not been judged: it counts as a
+	// new comment.
+	isHeader := func(c Comment) bool {
+		_, ok := Parse(c.Body)
+		return ok && strings.EqualFold(c.Author, self)
+	}
+	pending := false
 	for _, c := range pr.Comments[lastIdx+1:] {
-		if _, ok := Parse(c.Body); ok && strings.EqualFold(c.Author, self) {
-			continue
+		if !isHeader(c) {
+			pending = true
 		}
+	}
+	if !pending && !last.Covers.IsZero() && (last.Kind == KindGate || last.Kind == KindVerdict) {
+		for _, c := range pr.Comments[:lastIdx] {
+			if !isHeader(c) && c.At.After(last.Covers) {
+				pending = true
+			}
+		}
+	}
+	if pending {
 		if o.gate && last.Kind != KindQuestion {
 			return Decision{Action: ActArchitect, Round: round, Reason: "a human commented after the last squad entry; the Architect decides whether to act"}
 		}
@@ -279,9 +313,12 @@ func Route(pr PR, self string, opts ...Option) Decision {
 	case last.Kind == KindGate:
 		// The gate is newer than the request it answers; a request that came
 		// after it was handled above (a human comment) or is the newest entry
-		// itself (a verdict), so a gate here covers everything before it.
+		// itself (a verdict), so a gate here covers everything before it, down
+		// to the time it says it had read up to.
 		if last.Verdict == NoGo {
-			return Decision{Action: ActWait, Round: round, Reason: "the Architect declined the request; a human must decide"}
+			// Unlike "waiting for CI", this wait ends only when a person acts,
+			// so it is a needs-human, which the Hub lists.
+			return Decision{Action: ActNeedsHuman, Round: round, Reason: "the Architect declined the request; a human must decide"}
 		}
 		return Decision{Action: ActImplementation, Round: round, Reason: "the Architect approved the request"}
 

@@ -98,26 +98,37 @@ func runeStart(b byte) bool { return b&0xC0 != 0x80 }
 
 // feedbackFor gathers what the next Implementation Run must address: every
 // comment after the Runner's last push entry (the Reviewer's findings and
-// anything a human said). Untrusted text; it goes into a fence.
+// anything a human said). Untrusted text; it goes into a fence. The Architect's
+// gate entries are left out: what the gate accepted reaches the prompt in a
+// section of its own, built from the Runner's own record (acceptedByGate), so
+// that no label inside this text decides what is authoritative.
 func feedbackFor(d github.PRDetail, self string, ci trail.CI) string {
-	start := 0
-	for i, c := range d.Comments {
-		if h, ok := trail.Parse(c.Body); ok && strings.EqualFold(c.Author, self) && h.Agent == trail.Implementation && h.Kind == trail.KindPush {
-			start = i + 1
-		}
-	}
 	var b strings.Builder
 	if ci == trail.CIFailed {
 		b.WriteString("CI is failing on the current head of the branch. Find out why and fix it.\n\n")
 	}
+	b.WriteString(entriesFor(d, self, false))
+	return b.String()
+}
+
+// requestFor is what the Architect's gate judges: the comments since the last
+// push, with the Architect's own earlier gate entries kept (labelled as
+// decisions already taken) because a human reply to a "no go" is a request to
+// look again.
+func requestFor(d github.PRDetail, self string) string { return entriesFor(d, self, true) }
+
+func entriesFor(d github.PRDetail, self string, withGates bool) string {
 	var entries []string
-	for _, c := range d.Comments[start:] {
+	for _, c := range d.Comments[lastPushIndex(d, self):] {
 		who := c.Author
 		if strings.EqualFold(who, self) {
 			if h, ok := trail.Parse(c.Body); ok {
 				who = "the " + h.Agent + " (round " + strconv.Itoa(h.Round) + ")"
 				if h.Kind == trail.KindGate {
-					who = "the architect's gate decision (round " + strconv.Itoa(h.Round) + "); its accepted list is authoritative"
+					if !withGates {
+						continue
+					}
+					who = "the architect's earlier gate decision (round " + strconv.Itoa(h.Round) + ", " + h.Verdict + ")"
 				}
 			}
 		}
@@ -140,9 +151,9 @@ func feedbackFor(d github.PRDetail, self string, ci trail.CI) string {
 		for cut > 0 && !runeStart(last[cut]) {
 			cut--
 		}
-		b.WriteString(last[:cut] + "\n[truncated]")
-		return b.String()
+		return last[:cut] + "\n[truncated]"
 	}
+	var b strings.Builder
 	if kept < len(entries) {
 		b.WriteString("[earlier comments were left out]\n\n")
 	}
@@ -152,23 +163,24 @@ func feedbackFor(d github.PRDetail, self string, ci trail.CI) string {
 	return b.String()
 }
 
-// trustedComments drops comments from authors without write-level standing
-// on the repo, except the Runner's own. Anyone with a GitHub account can
-// comment on a public repo's PR, and a comment starts a paid Implementation
-// Run and reaches the Agent's prompt; fencing that text is not a control
-// (ADR 0002), so untrusted comments never reach routing or feedback.
-// Returns how many were dropped.
-func trustedComments(d *github.PRDetail, self string) (dropped int) {
-	kept := d.Comments[:0:0]
-	for _, c := range d.Comments {
-		if c.Trusted() || strings.EqualFold(c.Author, self) {
-			kept = append(kept, c)
-		} else {
-			dropped++
-		}
+// newestAt is the time of the newest comment of the trail, the point a Run
+// routed on it has read up to.
+func newestAt(d github.PRDetail) time.Time {
+	if len(d.Comments) == 0 {
+		return time.Time{}
 	}
-	d.Comments = kept
-	return dropped
+	return d.Comments[len(d.Comments)-1].At
+}
+
+// ticketThread reads a Ticket's trusted conversation for a PR Run. The
+// acceptance criteria a human approved live there, not in the issue body, and
+// the Reviewer, the Architect and a revision all need them.
+func (s *Sweep) ticketThread(ctx context.Context, gh *github.Client, repo string, issue int, self string) ([]ThreadComment, bool) {
+	cs, err := gh.IssueComments(ctx, repo, issue, self)
+	if err != nil {
+		return nil, false
+	}
+	return trustedThread(cs, self), true
 }
 
 // work looks at every open squad PR of the active repos and does what routing
@@ -179,7 +191,7 @@ func trustedComments(d *github.PRDetail, self string) (dropped int) {
 // go/no-go before the Implementation Agent acts (decision 30), but only when
 // the Architect is enabled in the Hub config and the Runner can build one.
 // Otherwise they go straight to Implementation, as before the gate existed.
-func (s *Sweep) workPRs(ctx context.Context, sweepID string, gh *github.Client, active []string, repos []api.RepoRef, enabledAgents []string) (sum WorkSummary, started int, stopped bool) {
+func (s *Sweep) workPRs(ctx context.Context, sweepID string, gh *github.Client, active []string, repos []api.RepoRef, enabledAgents []string, needsHuman map[string]bool) (sum WorkSummary, started int, stopped bool) {
 	gated := s.Workers.Architect != nil && slices.Contains(enabledAgents, dispatch.AgentArchitect)
 	var routeOpts []trail.Option
 	if gated {
@@ -198,6 +210,7 @@ func (s *Sweep) workPRs(ctx context.Context, sweepID string, gh *github.Client, 
 		return sum, 0, true
 	}
 	cleared := false
+	halted := false // the Hub said to start no more Runs this Sweep
 	for _, repo := range active {
 		impl, rev, err := w.For(repo, stack[repo], gh)
 		if err != nil {
@@ -221,29 +234,28 @@ func (s *Sweep) workPRs(ctx context.Context, sweepID string, gh *github.Client, 
 			s.say("  [warn] %s has more open PRs than one read returns; the oldest were not looked at", repo)
 		}
 		for _, pr := range prs {
-			if ctx.Err() != nil || started >= max {
+			if ctx.Err() != nil {
 				return sum, started, true
 			}
 			if !strings.HasPrefix(pr.HeadRef, "squad/") || !strings.EqualFold(pr.Author, viewer.Login) {
 				continue
 			}
 			sum.Looked++
-			d, err := gh.PRDetail(ctx, repo, pr.Number)
-			trustedComments(&d, viewer.Login)
-			var dec trail.Decision
-			switch {
-			case errors.Is(err, github.ErrTooLong):
-				dec = trail.Decision{Action: trail.ActNeedsHuman, Reason: "the PR has too many comments to read in full"}
-			case err != nil:
+			// The trail holds only the Runner's and trusted humans' comments
+			// (github.PRDetail), so nothing below can be steered by a stranger.
+			d, err := gh.PRDetail(ctx, repo, pr.Number, viewer.Login)
+			if err != nil {
 				sum.Failed++
 				s.Log.Warn("read PR", "repo", repo, "pr", pr.Number, "err", err)
 				continue
-			case !d.Open:
+			}
+			if !d.Open {
 				continue
-			default:
-				dec = trail.Route(TrailPR(d, false), viewer.Login, routeOpts...)
 			}
 			t, issue, ok := ticketOf(pr, d, viewer.Login, repo)
+			// A card a human put in Needs Human stops the squad's work on its PR
+			// too (CONTEXT.md: Agents ignore it until a human removes it).
+			dec := trail.Route(TrailPR(d, ok && needsHuman[t.Key]), viewer.Login, routeOpts...)
 			switch dec.Action {
 			case trail.ActNeedsHuman:
 				sum.NeedsHuman++
@@ -256,8 +268,15 @@ func (s *Sweep) workPRs(ctx context.Context, sweepID string, gh *github.Client, 
 				sum.Waiting++
 				continue
 			case trail.ActReviewer, trail.ActImplementation, trail.ActArchitect:
-				// The only two actions that fall through to start a Run.
+				// The only three actions that fall through to start a Run.
 			default:
+				continue
+			}
+			if started >= max || halted {
+				// No Run may start, but the loop goes on so that PRs that need a
+				// human are still announced to the Hub (the case above) and the
+				// Needs Human page does not lose them for lack of allowance.
+				stopped = true
 				continue
 			}
 			if !ok {
@@ -271,6 +290,18 @@ func (s *Sweep) workPRs(ctx context.Context, sweepID string, gh *github.Client, 
 				s.say("  [skip] %s: the Ticket cannot be read or is closed", t.Key)
 				continue
 			}
+			if !is.AuthorTrusted(viewer.Login) {
+				// A Ticket opened by a stranger gets no Agent, ever, including on a
+				// PR that already exists for it.
+				s.say("  [not dispatched] %s: the author is not trusted", t.Key)
+				continue
+			}
+			thread, ok := s.ticketThread(ctx, gh, repo, issue, viewer.Login)
+			if !ok {
+				sum.Failed++
+				s.say("  [skip] %s: its comments cannot be read", t.Key)
+				continue
+			}
 			t.Title, t.Body = is.Title, is.Body
 
 			var status string
@@ -278,7 +309,7 @@ func (s *Sweep) workPRs(ctx context.Context, sweepID string, gh *github.Client, 
 			var onSuccess *int
 			switch dec.Action {
 			case trail.ActReviewer:
-				status, stop = s.runReview(ctx, sweepID, rev, repo, pr, d, dec, t)
+				status, stop = s.runReview(ctx, sweepID, rev, repo, pr, d, dec, t, thread, viewer.Login)
 				onSuccess = &sum.Reviews
 			case trail.ActArchitect:
 				arch, err := w.Architect(repo, gh)
@@ -287,7 +318,7 @@ func (s *Sweep) workPRs(ctx context.Context, sweepID string, gh *github.Client, 
 					s.say("  [skip] %s#%d: %s", repo, pr.Number, oneLine(err.Error()))
 					continue
 				}
-				status, stop = s.runGate(ctx, sweepID, arch, repo, pr, d, dec, t, viewer.Login)
+				status, stop = s.runGate(ctx, sweepID, arch, repo, pr, d, dec, t, thread, viewer.Login)
 				onSuccess = &sum.Gates
 			default:
 				agent := implementationAgent(stack[repo])
@@ -296,7 +327,7 @@ func (s *Sweep) workPRs(ctx context.Context, sweepID string, gh *github.Client, 
 					s.say("  [skip] %s#%d: no Implementation Agent for the %q stack yet", repo, pr.Number, stack[repo])
 					continue
 				}
-				status, stop = s.runRevision(ctx, sweepID, impl, agent, repo, pr, d, dec, t, viewer.Login)
+				status, stop = s.runRevision(ctx, sweepID, impl, agent, repo, pr, d, dec, t, thread, viewer.Login)
 				onSuccess = &sum.Revisions
 			}
 			switch status {
@@ -316,11 +347,11 @@ func (s *Sweep) workPRs(ctx context.Context, sweepID string, gh *github.Client, 
 			}
 			if stop {
 				s.say("  Not starting more Runs this Sweep.")
-				return sum, started, true
+				halted = true
 			}
 		}
 	}
-	return sum, started, false
+	return sum, started, stopped || halted
 }
 
 // maxRuns is how many Agent Runs one Sweep may start.
@@ -335,7 +366,24 @@ func (s *Sweep) maxRuns() int {
 // (review, revise or hand to a human), then the Tickets on the Board that are
 // ready for an Agent. Both draw on one Run allowance.
 func (s *Sweep) work(ctx context.Context, sweepID string, gh *github.Client, board *github.Project, cfg api.ConfigBody, items []github.Item, active []string) WorkSummary {
-	sum, started, stopped := s.workPRs(ctx, sweepID, gh, active, cfg.Repos, cfg.EnabledAgents)
+	// The Board as read at the start of the Sweep stands until a Run starts.
+	s.snap, s.freshReads = boardSnapshot{items: items, ok: true}, 0
+	// Tickets in Needs Human are announced to the Hub first, whatever else the
+	// Sweep does: the Hub's page lists a Ticket only while it keeps being
+	// announced, and a Sweep that spends its allowance on PR Runs must not make
+	// every such Ticket drop off it.
+	stacks := map[string]string{}
+	for _, r := range cfg.Repos {
+		stacks[r.FullName] = r.Stack
+	}
+	needsHuman := map[string]bool{}
+	for _, c := range candidatesFrom(items, cfg.Board.Columns, stacks, active) {
+		if c.NeedsHuman {
+			needsHuman[c.Ref] = true
+			s.event(ctx, EventTicketNeedsHuman, sweepID, c.Ref, "the card is in Needs Human")
+		}
+	}
+	sum, started, stopped := s.workPRs(ctx, sweepID, gh, active, cfg.Repos, cfg.EnabledAgents, needsHuman)
 	if !stopped {
 		s.dispatchTickets(ctx, sweepID, gh, board, cfg, items, active, &started, &sum)
 	}
@@ -348,12 +396,12 @@ func (s *Sweep) event(ctx context.Context, kind, sweepID, ticket, msg string) {
 	_ = s.Hub.Event(ectx, api.EventRequest{Kind: kind, SweepID: sweepID, Ticket: ticket, Message: oneLine(msg)})
 }
 
-func (s *Sweep) runReview(ctx context.Context, sweepID string, rev *Reviewer, repo string, pr github.PR, d github.PRDetail, dec trail.Decision, t Ticket) (status string, stop bool) {
+func (s *Sweep) runReview(ctx context.Context, sweepID string, rev *Reviewer, repo string, pr github.PR, d github.PRDetail, dec trail.Decision, t Ticket, thread []ThreadComment, self string) (status string, stop bool) {
 	return s.withRun(ctx, sweepID, t.Key, repo, AgentReviewer, rev.Claude.Model, func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
 		res, err := rev.Review(rctx, ReviewJob{
 			Repo: repo, Base: pr.BaseRef, Branch: pr.HeadRef, PR: pr.Number, HeadSHA: d.HeadSHA,
 			Round:  max(dec.Round, 1), // routing gives round 0 before any trail entry exists
-			Ticket: t, RunID: runID,
+			Ticket: t, Thread: thread, Declined: declinedSince(d, self), Covers: newestAt(d), RunID: runID,
 		})
 		if err != nil {
 			return failWith(res.Run, err), "", err
@@ -374,13 +422,13 @@ func (s *Sweep) runReview(ctx context.Context, sweepID string, rev *Reviewer, re
 	})
 }
 
-func (s *Sweep) runGate(ctx context.Context, sweepID string, arch *Architect, repo string, pr github.PR, d github.PRDetail, dec trail.Decision, t Ticket, self string) (status string, stop bool) {
+func (s *Sweep) runGate(ctx context.Context, sweepID string, arch *Architect, repo string, pr github.PR, d github.PRDetail, dec trail.Decision, t Ticket, thread []ThreadComment, self string) (status string, stop bool) {
 	return s.withRun(ctx, sweepID, t.Key, repo, dispatch.AgentArchitect, arch.Claude.Model, func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
 		res, err := arch.Gate(rctx, GateJob{
 			Repo: repo, Base: pr.BaseRef, Branch: pr.HeadRef, PR: pr.Number, HeadSHA: d.HeadSHA,
 			Round:   max(dec.Round, 1),
-			Request: feedbackFor(d, self, trail.CINone),
-			Ticket:  t, RunID: runID,
+			Request: requestFor(d, self), Thread: thread, Covers: newestAt(d),
+			Ticket: t, RunID: runID,
 		})
 		if err != nil {
 			return failWith(res.Run, err), "", err
@@ -399,11 +447,12 @@ func (s *Sweep) runGate(ctx context.Context, sweepID string, arch *Architect, re
 	})
 }
 
-func (s *Sweep) runRevision(ctx context.Context, sweepID string, impl *Implementer, agent, repo string, pr github.PR, d github.PRDetail, dec trail.Decision, t Ticket, self string) (status string, stop bool) {
+func (s *Sweep) runRevision(ctx context.Context, sweepID string, impl *Implementer, agent, repo string, pr github.PR, d github.PRDetail, dec trail.Decision, t Ticket, thread []ThreadComment, self string) (status string, stop bool) {
 	return s.withRun(ctx, sweepID, t.Key, repo, agent, impl.Claude.Model, func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
+		accepted, _ := acceptedByGate(d, self)
 		res, err := impl.Implement(rctx, ImplementJob{
 			Repo: repo, Base: pr.BaseRef, Ticket: t, Branch: pr.HeadRef, PR: pr.Number,
-			Round: max(dec.Round, 1), Feedback: feedbackFor(d, self, ciFrom(d.Checks)), RunID: runID,
+			Round: max(dec.Round, 1), Feedback: feedbackFor(d, self, ciFrom(d.Checks)), Thread: thread, Accepted: accepted, RunID: runID,
 		})
 		if err != nil {
 			return failWith(res.Run, err), "", err
@@ -463,6 +512,7 @@ func (s *Sweep) withRun(ctx context.Context, sweepID, ticket, repo, agent, model
 		return "", true
 	}
 	s.say("  [run] %s on %s (%s)", agent, ticket, start.ID)
+	s.snap.ok = false // a Run can move cards: the Board must be read again
 
 	rctx, cancel := context.WithCancel(ctx)
 	defer cancel()

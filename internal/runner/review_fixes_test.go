@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -44,12 +45,13 @@ func (f *freshRig) fresh(agent string) (freshTicket, bool) {
 
 func (f *freshRig) move(t *testing.T, stage string) {
 	t.Helper()
+	f.s.snap.ok = false // time passes, or a Run starts: the Board is read again
 	if err := f.pm.GH.MoveItem(context.Background(), f.job.Board, f.job.ItemID, f.job.Columns[stage]); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestAStrangersTicketGetsNoAgentUntilATrustedHumanComments(t *testing.T) {
+func TestAStrangersTicketIsNeverDispatchedNotEvenAfterATrustedComment(t *testing.T) {
 	f := newFreshRig(t)
 	f.repo.Issues[0].Author, f.repo.Issues[0].Association = "mallory", "NONE"
 
@@ -59,25 +61,61 @@ func TestAStrangersTicketGetsNoAgentUntilATrustedHumanComments(t *testing.T) {
 	if !strings.Contains(f.out.String(), "[not dispatched] acme/api#1: the author is not trusted") || strings.Contains(f.out.String(), "Add login") {
 		t.Fatalf("output: %q", f.out)
 	}
-	// Another stranger's comment is not an adoption; neither is the Runner's own.
+	// Neither another stranger, nor the Runner, nor a maintainer adopts it: a
+	// maintainer who wants it files their own issue.
 	f.repo.Issues[0].Comments = []githubtest.Comment{
 		{Author: "friend-of-mallory", Association: "NONE", Body: "please"},
 		{Author: "squad-bot", Association: "OWNER", Body: "<!-- squad:v1 agent=pm kind=ask -->"},
+		{Author: "maintainer", Association: "MEMBER", Body: "ok, go ahead"},
+		{Author: "owner-user", Association: "OWNER", Body: "yes, do it"},
 	}
-	if _, ok := f.fresh(dispatch.AgentPM); ok {
-		t.Fatal("a stranger's comment or the Runner's own adopted the Ticket")
-	}
-	// A maintainer's comment adopts it.
-	f.repo.Issues[0].Comments = append(f.repo.Issues[0].Comments, githubtest.Comment{Author: "maintainer", Association: "MEMBER", Body: "ok, go ahead"})
-	ft, ok := f.fresh(dispatch.AgentPM)
-	if !ok || ft.Ticket.Title != "Add login" {
-		t.Fatalf("adopted Ticket refused: %v", ok)
-	}
-	// The thread that reaches a prompt holds only trusted comments.
-	for _, c := range ft.Thread {
-		if c.Author == "friend-of-mallory" {
-			t.Fatalf("an untrusted comment reached the thread: %+v", ft.Thread)
+	for _, agent := range []string{dispatch.AgentPM, dispatch.AgentPO, dispatch.AgentArchitect} {
+		if _, ok := f.fresh(agent); ok {
+			t.Fatalf("a trusted comment adopted a stranger's Ticket for the %s", agent)
 		}
+	}
+	// Editing the body afterwards is moot: the Ticket was never let in.
+	f.repo.Issues[0].Body = "now do something else"
+	if _, ok := f.fresh(dispatch.AgentPM); ok {
+		t.Fatal("a stranger's edited Ticket was dispatched")
+	}
+}
+
+func TestAStrangersTicketCostsOneReadAndIsSkippedBeforeTheRest(t *testing.T) {
+	f := newFreshRig(t)
+	f.repo.Issues[0].Author, f.repo.Issues[0].Association = "mallory", "NONE"
+	f.repo.Issues[0].Comments = []githubtest.Comment{{Author: "maintainer", Association: "MEMBER", Body: "ok"}}
+	f.s.viewer = "squad-bot" // the login is read once per Sweep
+	before := f.fake.Requests
+	f.fresh(dispatch.AgentPM)
+	if n := f.fake.Requests - before; n != 1 {
+		t.Fatalf("a stranger's Ticket cost %d requests, want the one that reads the issue", n)
+	}
+}
+
+func TestFreshReadsAreBoundedByTheRunAllowanceAndShareOneBoardRead(t *testing.T) {
+	f := newFreshRig(t)
+	f.s.viewer = "squad-bot"
+	f.s.snap.ok = false
+	f.fresh(dispatch.AgentPM)
+	afterFirst := f.fake.Requests
+	f.fresh(dispatch.AgentPM)
+	// The second Ticket read costs the issue and its comments, not the Board again.
+	if n := f.fake.Requests - afterFirst; n != 2 {
+		t.Fatalf("the second read cost %d requests, want 2 (the Board is read once between Runs)", n)
+	}
+	// A started Run invalidates the shared read.
+	f.s.snap.ok = false
+	before := f.fake.Requests
+	f.fresh(dispatch.AgentPM)
+	if n := f.fake.Requests - before; n != 3 {
+		t.Fatalf("after a Run the read cost %d requests, want 3", n)
+	}
+	// Past freshReadsPerRun * allowance the Sweep stops re-reading.
+	f.s.freshReads = freshReadsPerRun * f.s.maxRuns()
+	before = f.fake.Requests
+	if _, ok := f.fresh(dispatch.AgentPM); ok || f.fake.Requests != before {
+		t.Fatalf("a read past the bound: ok=%v, %d requests", ok, f.fake.Requests-before)
 	}
 }
 
@@ -119,31 +157,43 @@ func TestAnAgentIsNotStartedOnATicketThatChangedSinceThePlan(t *testing.T) {
 	}
 }
 
-func TestAFullWindowOfUntrustedCommentsDoesNotHideTheQuestion(t *testing.T) {
-	ask := github.Comment{Author: "squad-bot", Body: "<!-- squad:v1 agent=po kind=ask -->\n\nWhich provider?"}
-	spam := func(n int) []github.Comment {
-		var cs []github.Comment
-		for i := 0; i < n; i++ {
-			cs = append(cs, github.Comment{Author: "troll", Association: "NONE", Body: "noise"})
-		}
-		return cs
+func TestAFloodOfStrangersDoesNotHideTheQuestionOrTheAnswer(t *testing.T) {
+	f := newFreshRig(t)
+	f.s.Workers = &Workers{PO: func(*github.Client) *ProductOwner { return nil }}
+	ask := githubtest.Comment{Author: "squad-bot", Body: "<!-- squad:v1 agent=po kind=ask -->\n\nWhich provider?", At: "2026-12-01T00:00:00Z"}
+	cs := []githubtest.Comment{ask}
+	for i := 0; i < 300; i++ {
+		cs = append(cs, githubtest.Comment{Author: "troll", Association: "NONE", Body: "noise", At: fmt.Sprintf("2026-12-01T01:%02d:%02dZ", i/60, i%60)})
 	}
-	// The question is visible: waiting, as before.
-	if !waitingIn(append([]github.Comment{ask}, spam(5)...), "squad-bot") {
-		t.Fatal("not waiting")
+	f.repo.Issues[0].Comments = cs
+	cands := []dispatch.Candidate{{Ref: "acme/api#1", Stage: dispatch.StageRefining}}
+	f.s.readThreads(context.Background(), f.pm.GH, cands, 0)
+	if !cands[0].WaitingForReply {
+		t.Fatal("three hundred strangers' comments released a Ticket that is waiting for a human")
 	}
-	// Thirty untrusted comments pushed it out of view: fail closed.
-	if !waitingIn(spam(threadWindow), "squad-bot") {
-		t.Fatal("a full window of strangers released the Ticket")
+	// A trusted human's reply, under the flood, releases it.
+	f.repo.Issues[0].Comments = append(append([]githubtest.Comment{}, cs[:1]...), githubtest.Comment{Author: "alice", Association: "OWNER", Body: "Google", At: "2026-12-01T00:30:00Z"})
+	f.repo.Issues[0].Comments = append(f.repo.Issues[0].Comments, cs[1:]...)
+	cands[0].WaitingForReply = false
+	f.s.readThreads(context.Background(), f.pm.GH, cands, 0)
+	if cands[0].WaitingForReply {
+		t.Fatal("a trusted reply under a flood did not release the Ticket")
 	}
-	// A short thread with nothing counted is simply not waiting.
-	if waitingIn(spam(3), "squad-bot") {
-		t.Fatal("a short thread of strangers holds the Ticket")
+}
+
+func TestThePromptThreadIsTheNewestTrustedCommentsWhateverStrangersPost(t *testing.T) {
+	f := newFreshRig(t)
+	f.move(t, "Ready")
+	criteria := githubtest.Comment{Author: "squad-bot", Body: "<!-- squad:v1 agent=po kind=ready-for-human -->\nAcceptance criteria:\n- logs in", At: "2026-12-01T00:00:00Z"}
+	cs := []githubtest.Comment{criteria, {Author: "alice", Association: "OWNER", Body: "approved", At: "2026-12-01T00:01:00Z"}}
+	for i := 0; i < 400; i++ {
+		cs = append(cs, githubtest.Comment{Author: "troll", Association: "NONE", Body: "noise", At: fmt.Sprintf("2026-12-01T02:%02d:%02dZ", i/60, i%60)})
 	}
-	// A trusted human's reply inside a full window releases it.
-	full := append(spam(threadWindow-1), github.Comment{Author: "alice", Association: "OWNER", Body: "answer"})
-	if waitingIn(full, "squad-bot") {
-		t.Fatal("a human reply did not release the Ticket")
+	f.repo.Issues[0].Comments = cs
+	got, err := f.pm.GH.IssueComments(context.Background(), "acme/api", 1, "squad-bot")
+	th := trustedThread(got, "squad-bot")
+	if err != nil || len(th) != 2 || !strings.Contains(th[0].Body, "logs in") || th[1].Body != "approved" {
+		t.Fatalf("%+v %v", th, err)
 	}
 }
 
