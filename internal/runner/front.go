@@ -63,6 +63,7 @@ func (s *Sweep) dispatchTickets(ctx context.Context, sweepID string, gh *github.
 		stacks[r.FullName] = r.Stack
 	}
 	cands := candidatesFrom(items, cfg.Board.Columns, stacks, active)
+	threads := s.readThreads(ctx, gh, cands) // marks Tickets waiting for a human reply
 	plan := obviousPlan(cands)
 	accepted, rejected := dispatch.Validate(plan, dispatch.World{Candidates: cands, Enabled: cfg.EnabledAgents, ActiveRepos: active})
 	for _, r := range rejected {
@@ -83,8 +84,16 @@ func (s *Sweep) dispatchTickets(ctx context.Context, sweepID string, gh *github.
 			s.dispatchPM(ctx, sweepID, gh, board, cfg, e, itemID[e.Ticket], active, started, sum)
 			continue
 		}
+		switch e.Agent {
+		case dispatch.AgentPO:
+			s.dispatchPO(ctx, sweepID, gh, board, cfg, e, itemID[e.Ticket], threads[e.Ticket], started, sum)
+			continue
+		case dispatch.AgentArchitect:
+			s.dispatchArchitect(ctx, sweepID, gh, board, cfg, e, itemID[e.Ticket], threads[e.Ticket], started, sum)
+			continue
+		}
 		if !strings.HasPrefix(e.Agent, dispatch.ImplementationPrefix) {
-			continue // the PO and Architect have no Run yet
+			continue
 		}
 		repo := dispatch.RepoOf(e.Ticket)
 		impl, _, err := s.Workers.For(repo, stacks[repo], gh)
