@@ -8,23 +8,31 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/config"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/schedule"
 )
 
+// uninstallPlan is what the user chose to remove.
+type uninstallPlan struct {
+	schedule bool
+	purge    bool
+	binary   string // path to delete, or "" to keep it
+}
+
 // runUninstall is `squad uninstall`: it undoes `squad init` on this machine.
-// It removes the scheduled job and the squad binary. With --purge it also
-// removes the squad home, which holds the config, the Hub database and the
-// secrets. Nothing on GitHub is touched. It asks first unless given --yes, and
-// the binary goes last so a failure earlier leaves squad able to retry.
+// On a terminal it is a short wizard that asks whether to remove the scheduled
+// job, whether to keep or delete the data, and whether to delete the binary.
+// For scripts, --yes takes the answers from flags: it removes the schedule and
+// the binary, and with --purge also the squad home (config, Hub database, logs
+// and secrets). Nothing on GitHub is touched. The binary goes last so a failure
+// earlier leaves squad able to retry.
 func runUninstall(ctx context.Context, e *Env, args []string) error {
 	var purge, keepBinary, yes bool
 	fs := newFlagSet("uninstall", e)
-	fs.BoolVar(&purge, "purge", false, "also delete the squad home: config, Hub database, logs and secrets")
+	fs.BoolVar(&purge, "purge", false, "delete the squad home too: config, Hub database, logs and secrets")
 	fs.BoolVar(&keepBinary, "keep-binary", false, "leave the squad binary in place")
-	fs.BoolVar(&yes, "yes", false, "do not ask for confirmation (required without a terminal)")
+	fs.BoolVar(&yes, "yes", false, "do not ask anything; take the answers from the flags (for scripts)")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -39,6 +47,184 @@ func runUninstall(ctx context.Context, e *Env, args []string) error {
 	if err != nil {
 		return err
 	}
+	wizard := !yes && e.IsTerminal != nil && e.IsTerminal()
+	if !wizard && !yes {
+		return usageErr("squad uninstall is a guided removal and needs a terminal. To run it from a script, pass --yes (with --purge and --keep-binary as wanted)")
+	}
+	u := &initUI{e: e, in: bufio.NewReader(e.Stdin)}
+
+	var plan uninstallPlan
+	if wizard {
+		exe, exeErr := binaryToRemove(e)
+		plan, err = uninstallWizard(u, p, userHome, purge, keepBinary, exe, exeErr)
+		if errors.Is(err, errQuit) {
+			u.say("")
+			u.say("Okay, stopped. Nothing was changed.")
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !plan.schedule && !plan.purge && plan.binary == "" {
+			u.say("")
+			u.say("Nothing to remove. Nothing was changed.")
+			return nil
+		}
+	} else {
+		plan.schedule, plan.purge = true, purge
+		if !keepBinary {
+			if plan.binary, err = binaryToRemove(e); err != nil {
+				return err
+			}
+		}
+		if purge {
+			if err := checkPurgeable(p, userHome); err != nil {
+				return err
+			}
+		}
+	}
+	return applyUninstall(ctx, e, u, p, userHome, plan)
+}
+
+const uninstallSteps = 4
+
+func (u *initUI) uninstallStep(n int, title string) {
+	u.say("")
+	u.say("── Step %d of %d: %s ──", n, uninstallSteps, title)
+	u.say("(type back to return to the previous step, or quit to stop)")
+	u.say("")
+}
+
+// uninstallWizard asks what to remove. It changes nothing: the caller applies
+// the returned plan. Flags only suggest the first answer.
+func uninstallWizard(u *initUI, p config.Paths, userHome string, purgeFlag, keepBinaryFlag bool, exe string, exeErr error) (uninstallPlan, error) {
+	u.say("This will take squad off this machine, step by step.")
+	u.say("")
+	u.say("Some promises:")
+	u.say("  - Nothing is changed until you confirm at the end.")
+	u.say("  - Nothing on GitHub is touched. The board columns `squad init` added stay.")
+	u.say("  - Type back at any question to return to the previous step; your answers are kept.")
+	u.say("  - Type quit at any question to stop. Nothing is changed if you do (Ctrl-C works too).")
+
+	plan := uninstallPlan{schedule: true, binary: exe}
+	purgeErr := checkPurgeable(p, userHome)
+	purgeDef, binaryDef := purgeFlag, !keepBinaryFlag
+	steps := []func() error{
+		func() error { // 1. the schedule
+			u.uninstallStep(1, "Scheduled job")
+			u.say("`squad init` installed a job that runs `squad sweep` on a timer (a launchd agent,")
+			u.say("a systemd timer or a cron entry, whichever your system uses). Removing it stops")
+			u.say("all Sweeps. Other entries in your crontab are left alone.")
+			u.say("")
+			ok, err := u.yesNo("Remove the scheduled job?", true)
+			if err != nil {
+				return err
+			}
+			plan.schedule = ok
+			if !ok {
+				u.say("The job will stay, so the binary stays too: the job runs it.")
+			}
+			return nil
+		},
+		func() error { // 2. the data
+			u.uninstallStep(2, "Your data")
+			u.say("The squad home holds your configuration, the Hub database and users, the logs")
+			u.say("and your secrets (the GitHub token): %s", p.Root)
+			u.say("")
+			if purgeErr != nil {
+				u.say("It will be kept: %v.", purgeErr)
+				plan.purge = false
+				return nil
+			}
+			u.say("Keep it if you may set squad up again: `squad init` will find your answers.")
+			u.say("Delete it for a clean slate. Deleting cannot be undone.")
+			u.say("")
+			ok, err := u.yesNo("Delete the data too (purge)?", purgeDef)
+			if err != nil {
+				return err
+			}
+			plan.purge = ok
+			purgeDef = ok
+			return nil
+		},
+		func() error { // 3. the binary
+			u.uninstallStep(3, "The squad program")
+			switch {
+			case !plan.schedule:
+				u.say("Kept, because the scheduled job still runs it.")
+				plan.binary = ""
+				return nil
+			case exeErr != nil:
+				u.say("It will be kept: %v.", exeErr)
+				plan.binary = ""
+				return nil
+			}
+			u.say("The program you are running now is %s.", exe)
+			u.say("")
+			ok, err := u.yesNo("Delete it?", binaryDef)
+			if err != nil {
+				return err
+			}
+			binaryDef = ok
+			plan.binary = ""
+			if ok {
+				plan.binary = exe
+			}
+			return nil
+		},
+		func() error { // 4. review
+			u.uninstallStep(4, "Review")
+			u.say("About to:")
+			if plan.schedule {
+				u.say("  - remove the scheduled job")
+			} else {
+				u.say("  - keep the scheduled job")
+			}
+			if plan.purge {
+				u.say("  - DELETE the squad home, with secrets and the Hub database: %s", p.Root)
+				u.say("    (stop `squad hub serve` first)")
+			} else {
+				u.say("  - keep the squad home: %s", p.Root)
+			}
+			if plan.binary != "" {
+				u.say("  - delete the squad program: %s", plan.binary)
+			} else {
+				u.say("  - keep the squad program")
+			}
+			u.say("")
+			ok, err := u.yesNo("Apply these changes?", !plan.purge)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				plan = uninstallPlan{}
+				u.say("Nothing was changed.")
+			}
+			return nil
+		},
+	}
+	for i := 0; i < len(steps); {
+		err := steps[i]()
+		switch {
+		case err == nil:
+			i++
+		case errors.Is(err, errBack):
+			if i == 0 {
+				u.say("")
+				u.say("This is the first question, so there is nothing to go back to.")
+			} else {
+				i--
+			}
+		default:
+			return uninstallPlan{}, err
+		}
+	}
+	return plan, nil
+}
+
+// applyUninstall carries out the plan: schedule first, data next, binary last.
+func applyUninstall(ctx context.Context, e *Env, u *initUI, p config.Paths, userHome string, plan uninstallPlan) error {
+	u.say("")
 	goos := e.GOOS
 	if goos == "" {
 		goos = runtime.GOOS
@@ -51,77 +237,41 @@ func runUninstall(ctx context.Context, e *Env, args []string) error {
 	if run == nil {
 		run = schedule.OSCmd
 	}
-
-	var exe string
-	if !keepBinary {
-		if exe, err = binaryToRemove(e); err != nil {
-			return err
+	if plan.schedule {
+		removed, err := schedule.Uninstall(ctx, goos, userHome, uid, run)
+		if err != nil {
+			return fmt.Errorf("remove the schedule: %w", err)
+		}
+		if len(removed) == 0 {
+			u.say("  [unchanged] Schedule: none installed")
+		}
+		for _, r := range removed {
+			if r.Path != "" {
+				u.say("  [done] Schedule (%s): removed %s", r.Method, r.Path)
+			} else {
+				u.say("  [done] Schedule (%s): removed", r.Method)
+			}
 		}
 	}
-	if purge {
-		if err := checkPurgeable(p, userHome); err != nil {
-			return err
-		}
-	}
-
-	say := func(format string, a ...any) { fmt.Fprintf(e.Stdout, format+"\n", a...) }
-	say("This will remove:")
-	say("  - the scheduled Sweep job (launchd, systemd timer or cron entry, whichever is installed)")
-	if exe != "" {
-		say("  - the squad binary: %s", exe)
-	}
-	if purge {
-		say("  - the squad home, including secrets and the Hub database: %s", p.Root)
-		say("    (stop `squad hub serve` first; this cannot be undone)")
-	} else {
-		say("  The squad home %s is kept; add --purge to delete it.", p.Root)
-	}
-	say("Nothing on GitHub is changed.")
-
-	if !yes {
-		if e.IsTerminal == nil || !e.IsTerminal() {
-			return errors.New("not a terminal: pass --yes to confirm")
-		}
-		fmt.Fprintf(e.Stdout, "Go ahead? [y/N] %s: ", navHint)
-		ans, _ := bufio.NewReader(e.Stdin).ReadString('\n')
-		if a := strings.ToLower(strings.TrimSpace(ans)); a != "y" && a != "yes" {
-			say("Nothing was changed.")
-			return nil
-		}
-	}
-
-	removed, err := schedule.Uninstall(ctx, goos, userHome, uid, run)
-	if err != nil {
-		return fmt.Errorf("remove the schedule: %w", err)
-	}
-	if len(removed) == 0 {
-		say("  [unchanged] Schedule: none installed")
-	}
-	for _, r := range removed {
-		if r.Path != "" {
-			say("  [done] Schedule (%s): removed %s", r.Method, r.Path)
-		} else {
-			say("  [done] Schedule (%s): removed", r.Method)
-		}
-	}
-
-	if purge {
+	if plan.purge {
 		if _, err := os.Lstat(p.Root); os.IsNotExist(err) {
-			say("  [unchanged] Squad home: %s does not exist", p.Root)
+			u.say("  [unchanged] Squad home: %s does not exist", p.Root)
 		} else if err := os.RemoveAll(p.Root); err != nil {
 			return fmt.Errorf("remove the squad home: %w", err)
 		} else {
-			say("  [done] Squad home: removed %s", p.Root)
+			u.say("  [done] Squad home: removed %s", p.Root)
 		}
 	}
-
-	if exe != "" {
-		if err := os.Remove(exe); err != nil && !os.IsNotExist(err) {
+	if !plan.purge {
+		u.say("  [kept] Squad home: %s (squad uninstall --purge deletes it)", p.Root)
+	}
+	if plan.binary != "" {
+		if err := os.Remove(plan.binary); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove the binary: %w", err)
 		}
-		say("  [done] Binary: removed %s", exe)
+		u.say("  [done] Binary: removed %s", plan.binary)
 	}
-	say("Uninstalled.")
+	u.say("Done.")
 	return nil
 }
 

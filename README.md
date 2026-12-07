@@ -121,7 +121,7 @@ One binary, `squad`. Only the first six commands exist so far; the rest are the 
 | `squad sweep` | Run one Sweep (pre-flight and fetch only today). Normally invoked by the scheduler. | yes |
 | `squad hub serve` | Run the Hub server. | yes |
 | `squad user add\|passwd\|role\|remove\|list` | Manage Hub users (host only). | yes |
-| `squad uninstall [--purge] [--keep-binary] [--yes]` | Remove the scheduled job and the `squad` binary; with `--purge`, also the squad home (config, Hub database, logs, secrets). | yes |
+| `squad uninstall` | Guided removal: the scheduled job, the `squad` binary and, if you choose, the squad home (config, Hub database, logs, secrets). | yes |
 | `squad version` | Print the version. | yes |
 | `squad doctor` | Re-run the pre-flight checks. | not yet |
 | `squad eval` | Evaluate agent prompts against fixture repos. | not yet |
@@ -167,7 +167,7 @@ squad hub serve                 # start the Hub; the schedule runs `squad sweep`
 
 State lives in `$SQUAD_HOME` (default `~/.squad`).
 
-To undo `squad init`, run `squad uninstall`. It lists what it will remove and asks first (`--yes` skips the question, and is required without a terminal). It removes the scheduled job (`launchd`, `systemd` or the `cron` block, only what squad added) and the running `squad` binary, wherever you installed it, for example `~/go/bin`. It keeps `$SQUAD_HOME` unless you add `--purge`, which deletes the config, Hub database, logs and secrets, and refuses a folder that does not look like a squad home. Stop `squad hub serve` first. Nothing on GitHub is changed: the board columns `init` added stay.
+To undo `squad init`, run `squad uninstall`. On a terminal it is a short wizard, with `back` and `quit` at every question and nothing changed until you confirm: it asks whether to remove the scheduled job (`launchd`, `systemd` or the `cron` block, only what squad added), whether to keep your data or delete it (**purge**: config, Hub database, logs and secrets), and whether to delete the `squad` binary, wherever you installed it, for example `~/go/bin`. Keeping the job keeps the binary too, because the job runs it. A folder that does not look like a squad home is never deleted. Stop `squad hub serve` first. Nothing on GitHub is changed: the board columns `init` added stay. For scripts, `squad uninstall --yes` removes the job and the binary and keeps the data; add `--purge` to delete the data, or `--keep-binary` to keep the binary.
 
 Once running, open the Hub in a browser on your network. It is designed to have the pages **Needs Human** (the landing page), **Activity**, **Costs**, **Health** and **Config**; today it has the login and the Runner API. Operators can **pause** the squad from the Hub, which takes effect at the next Sweep and does not stop runs already in flight.
 
