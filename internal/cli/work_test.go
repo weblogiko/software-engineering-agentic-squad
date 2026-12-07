@@ -256,3 +256,51 @@ func TestSweepStartsAnImplementationRunFromAReadyCardAndMovesItToInReview(t *tes
 		t.Fatalf("a second first Run started: %v, PRs %d", got, len(repo.PRs))
 	}
 }
+
+func TestSweepRunsThePMOnAToDoCard(t *testing.T) {
+	w := newWorld(t)
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	exe := filepath.Join(root, "claude")
+	pmAnswer := `{"decision":"split","summary":"Two parts.","children":[{"repo":"acme/api","title":"Part one","body":"Do it.","role":"PO"}]}`
+	script := "#!/bin/sh\ncase \"$2\" in\n*\"product manager\"*)\n  echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\",\"total_cost_usd\":0.01,\"usage\":{\"input_tokens\":1,\"output_tokens\":2},\"structured_output\":" + pmAnswer + "}'\n  ;;\n*) exit 1 ;;\nesac\n"
+	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	host, _, _ := config.Load(w.paths.ConfigFile)
+	host.Platforms["claude"] = config.PlatformConfig{Enabled: true, Path: exe}
+	if err := config.Save(w.paths.ConfigFile, host); err != nil {
+		t.Fatal(err)
+	}
+	w.setHubConfig(func(c *api.ConfigBody) { c.EnabledAgents = []string{"pm"}; c.Concurrency = 1 })
+	w.env.CacheDir = filepath.Join(root, "cache")
+
+	repo := w.gh.Repos["acme/api"]
+	repo.Issues = []githubtest.Issue{{Number: 12, Title: "Add a feature", Body: "Please."}}
+	p := w.gh.Projects[0]
+	w.gh.AddCard(p, githubtest.Card{Type: "ISSUE", Repo: "acme/api", Number: 12, Title: "Add a feature", State: "OPEN"}, "Todo")
+
+	if code := w.sweep(); code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, w.out, w.err)
+	}
+	if !strings.Contains(w.out.String(), "started 1 Agent(s) on Board Tickets") {
+		t.Fatalf("%s", w.out)
+	}
+	if got := w.rows(`SELECT agent, status FROM runs`); strings.Join(got, ",") != "pm|succeeded" {
+		t.Fatalf("ledger: %v", got)
+	}
+	if len(repo.Issues) != 2 || repo.Issues[1].Parent != "acme/api#12" {
+		t.Fatalf("issues: %+v", repo.Issues)
+	}
+	status := map[int]string{}
+	for _, c := range p.Cards {
+		for _, o := range p.Options {
+			if o.ID == c.StatusID {
+				status[c.Number] = o.Name
+			}
+		}
+	}
+	// The parent is parked (this Board has no Planned column) and the child waits for the PO.
+	if status[12] != "In Progress" || status[13] != "Refining" {
+		t.Fatalf("cards: %v", status)
+	}
+}

@@ -15,7 +15,7 @@ import (
 // Agent names as the Hub's enabled_agents list and the Run Ledger know them.
 const (
 	AgentPM        = "pm"
-	AgentPO        = "po"
+	AgentPO        = "product-owner" // the name `squad init` enables
 	AgentArchitect = "architect"
 	// Implementation Agents are per Stack: "implementation-" + the Stack.
 	ImplementationPrefix = "implementation-"

@@ -82,7 +82,14 @@ func buildWorkers(e *Env, p config.Paths, host config.Config, token secrets.Secr
 	if err := secrets.EnsureDir(p.LogsDir); err != nil {
 		return nil, err
 	}
-	return &runner.Workers{For: func(repo, stack string, gh *github.Client) (*runner.Implementer, *runner.Reviewer, error) {
+	return &runner.Workers{PM: func(gh *github.Client) *runner.PM {
+		// The PM judges text; its tool set is a single Read in an empty directory.
+		pmRun := platform.ClaudeRun{
+			Exe: exe, MaxBudgetUSD: runBudgetUSD, Timeout: runTimeout,
+			DenyRead: p.ProtectedPaths(), Env: env,
+		}
+		return &runner.PM{GH: gh, Claude: pmRun, WorkRoot: filepath.Join(cache, "work"), LogDir: p.LogsDir}
+	}, For: func(repo, stack string, gh *github.Client) (*runner.Implementer, *runner.Reviewer, error) {
 		safe := strings.ReplaceAll(repo, "/", "__")
 		git := &gitwork.Repo{Cache: filepath.Join(cache, "repos", safe+".git"), Remote: gitBase + "/" + repo + ".git", Token: token}
 		tmpl := platform.ClaudeRun{

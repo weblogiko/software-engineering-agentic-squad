@@ -37,7 +37,9 @@ const DefaultMaxRuns = 3
 
 // Workers builds the Agents for a repo. A Sweep with no Workers only reads.
 type Workers struct {
-	For     func(repo, stack string, gh *github.Client) (*Implementer, *Reviewer, error)
+	For func(repo, stack string, gh *github.Client) (*Implementer, *Reviewer, error)
+	// PM builds the PM, which is not tied to a repo. Nil leaves To Do cards alone.
+	PM      func(gh *github.Client) *PM
 	MaxRuns int
 }
 
