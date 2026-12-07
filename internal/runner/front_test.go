@@ -37,7 +37,7 @@ func TestObviousPlanNamesOnlyTicketsWithOneAllowedAgent(t *testing.T) {
 		{Ref: "acme/api#3", Stage: "Refining", Stack: "go"},
 		{Ref: "acme/api#4", Stage: "Ready"}, // no Stack
 	})
-	if len(p.Entries) != 2 || p.Entries[0].Agent != "implementation-go" || p.Entries[1].Agent != "po" {
+	if len(p.Entries) != 2 || p.Entries[0].Agent != "implementation-go" || p.Entries[1].Agent != "product-owner" {
 		t.Fatalf("%+v", p)
 	}
 }

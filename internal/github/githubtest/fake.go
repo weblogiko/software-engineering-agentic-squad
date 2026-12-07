@@ -80,6 +80,8 @@ type Issue struct {
 	// Parent is "owner/name#n" of the parent issue; Blockers likewise.
 	Parent   string
 	Blockers []string
+	// Comments are conversation comments made through the API.
+	Comments []Comment
 }
 
 // Comment is a conversation comment, a review summary or an inline review
@@ -351,6 +353,13 @@ func (f *Fake) repos(w http.ResponseWriter, r *http.Request) {
 		for i := range repo.PRs {
 			if repo.PRs[i].Number == n {
 				repo.PRs[i].Comments = append(repo.PRs[i].Comments, Comment{Author: f.Login, Body: in.Body, At: time.Now().UTC().Format(time.RFC3339)})
+				jsonOut(w, 201, map[string]any{"id": 1})
+				return
+			}
+		}
+		for i := range repo.Issues {
+			if repo.Issues[i].Number == n {
+				repo.Issues[i].Comments = append(repo.Issues[i].Comments, Comment{Author: f.Login, Body: in.Body, At: time.Now().UTC().Format(time.RFC3339)})
 				jsonOut(w, 201, map[string]any{"id": 1})
 				return
 			}

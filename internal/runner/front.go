@@ -79,8 +79,12 @@ func (s *Sweep) dispatchTickets(ctx context.Context, sweepID string, gh *github.
 		if ctx.Err() != nil || *started >= max {
 			return
 		}
+		if e.Agent == dispatch.AgentPM {
+			s.dispatchPM(ctx, sweepID, gh, board, cfg, e, itemID[e.Ticket], active, started, sum)
+			continue
+		}
 		if !strings.HasPrefix(e.Agent, dispatch.ImplementationPrefix) {
-			continue // the PM, PO and Architect have no Run yet
+			continue // the PO and Architect have no Run yet
 		}
 		repo := dispatch.RepoOf(e.Ticket)
 		impl, _, err := s.Workers.For(repo, stacks[repo], gh)
@@ -175,5 +179,57 @@ func (s *Sweep) moveCard(ctx context.Context, gh *github.Client, board *github.P
 	if err := gh.MoveItem(ctx, *board, itemID, col); err != nil {
 		s.Log.Warn("move card", "stage", stage, "err", err)
 		s.say("  [warn] could not move the card to %s", stage)
+	}
+}
+
+// dispatchPM runs the PM on one To Do Ticket and counts the result.
+func (s *Sweep) dispatchPM(ctx context.Context, sweepID string, gh *github.Client, board *github.Project, cfg api.ConfigBody, e dispatch.Entry, itemID string, active []string, started *int, sum *WorkSummary) {
+	if s.Workers.PM == nil {
+		return
+	}
+	repo := dispatch.RepoOf(e.Ticket)
+	n, _ := strconv.Atoi(e.Ticket[strings.LastIndex(e.Ticket, "#")+1:])
+	is, err := gh.Issue(ctx, repo, n)
+	if err != nil || !is.Open {
+		sum.Failed++
+		s.say("  [skip] %s: the Ticket cannot be read or is closed", e.Ticket)
+		return
+	}
+	pm := s.Workers.PM(gh)
+	job := CardJob{
+		Ticket: Ticket{Key: e.Ticket, Title: is.Title, Body: is.Body},
+		Repos:  active, Board: *board, Columns: cfg.Board.Columns, ItemID: itemID,
+	}
+	var res CardResult
+	status, stop := s.withRun(ctx, sweepID, e.Ticket, repo, dispatch.AgentPM, pm.Claude.Model, func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
+		job.RunID = runID
+		var err error
+		res, err = pm.Card(rctx, job)
+		if err != nil {
+			return failWith(res.Run, err), "", err
+		}
+		if res.Outcome != Carded {
+			return failWith(res.Run, errors.New(res.Detail)), "", nil
+		}
+		return res.Run.Finish(), res.Decision, nil
+	})
+	switch status {
+	case "":
+		if !stop {
+			sum.Refused++
+		}
+	case api.RunSucceeded:
+		*started++
+		sum.Dispatched++
+	case api.RunCancelled:
+		*started++
+		sum.Cancelled++
+	default:
+		*started++
+		sum.Failed++
+	}
+	if stop {
+		s.say("  Not starting more Runs this Sweep.")
+		*started = s.maxRuns() // no further Runs this Sweep
 	}
 }
