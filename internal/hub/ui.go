@@ -43,7 +43,7 @@ nav button{margin:0;background:#57606a}
 <a href="/status"{{if eq .Active "health"}} aria-current="page"{{end}}>Health</a>
 <a href="/config"{{if eq .Active "config"}} aria-current="page"{{end}}>Config</a></span>
 <form method="post" action="/logout"><span class="muted">{{.User}} ({{.Role}})</span> <button type="submit">Sign out</button></form></nav>
-{{if .Paused}}<p class="banner" role="status">The Hub is paused: no new Sweeps will start. Runs in flight continue.</p>{{end}}{{end}}
+{{if .Paused}}<p class="banner" role="status">The Hub is paused: no new Sweep or Run will start. Runs already started continue.</p>{{end}}{{end}}
 {{define "home"}}{{template "head" .}}{{template "nav" .}}
 <div class="card"><h1>Needs Human</h1>
 {{if .NeedsHuman}}<table><tr><th>Ticket or PR</th><th>Why</th><th>Reason</th><th>First seen</th><th>Last seen</th><th>Seen</th></tr>

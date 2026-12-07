@@ -62,7 +62,7 @@ func fmtDur(d time.Duration) string {
 
 // NeedsHumanItem is one Ticket or PR waiting for a person.
 type NeedsHumanItem struct {
-	Source    string // "PR flagged by the Runner" or "Retry cap reached"
+	Source    string // "PR flagged by the Runner", "Ticket in Needs Human" or "Retry cap reached"
 	Ticket    string
 	Reason    string
 	FirstSeen int64
@@ -70,8 +70,9 @@ type NeedsHumanItem struct {
 	Count     int
 }
 
-// NeedsHuman lists what currently needs a person. pr.needs-human events are
-// repeated by the Runner on every Sweep, so they are folded to one row per
+// NeedsHuman lists what currently needs a person. pr.needs-human and
+// ticket.needs-human events (the latter for Tickets in the Needs Human column)
+// are repeated by the Runner on every Sweep, so they are folded to one row per
 // Ticket with first-seen, last-seen and a count. A flag is current while it
 // was seen since the latest finished Sweep started (or within 7 days if none
 // has finished). Tickets whose consecutive failed or abandoned Runs reached
@@ -87,8 +88,9 @@ func (s *Store) NeedsHuman() ([]NeedsHumanItem, error) {
 		cutoff = last.Int64
 	}
 	rows, err := s.db.Query(`SELECT e.ticket, min(e.at), max(e.at), count(*),
-			(SELECT message FROM events x WHERE x.kind = 'pr.needs-human' AND x.ticket = e.ticket ORDER BY x.id DESC LIMIT 1)
-		FROM events e WHERE e.kind = 'pr.needs-human' AND e.ticket IS NOT NULL
+			(SELECT message FROM events x WHERE x.kind IN ('pr.needs-human', 'ticket.needs-human') AND x.ticket = e.ticket ORDER BY x.id DESC LIMIT 1),
+			(SELECT kind FROM events x WHERE x.kind IN ('pr.needs-human', 'ticket.needs-human') AND x.ticket = e.ticket ORDER BY x.id DESC LIMIT 1)
+		FROM events e WHERE e.kind IN ('pr.needs-human', 'ticket.needs-human') AND e.ticket IS NOT NULL
 		GROUP BY e.ticket HAVING max(e.at) >= ? ORDER BY max(e.at) DESC, e.ticket LIMIT ?`, cutoff, needsHumanLimit)
 	if err != nil {
 		return nil, err
@@ -96,12 +98,15 @@ func (s *Store) NeedsHuman() ([]NeedsHumanItem, error) {
 	var out []NeedsHumanItem
 	for rows.Next() {
 		var it NeedsHumanItem
-		var reason sql.NullString
-		if err := rows.Scan(&it.Ticket, &it.FirstSeen, &it.LastSeen, &it.Count, &reason); err != nil {
+		var reason, kind sql.NullString
+		if err := rows.Scan(&it.Ticket, &it.FirstSeen, &it.LastSeen, &it.Count, &reason, &kind); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
 		it.Source = "PR flagged by the Runner"
+		if kind.String == "ticket.needs-human" {
+			it.Source = "Ticket in Needs Human"
+		}
 		it.Ticket, it.Reason = clip(it.Ticket, maxTicketRunes), clip(reason.String, maxFieldRunes)
 		out = append(out, it)
 	}

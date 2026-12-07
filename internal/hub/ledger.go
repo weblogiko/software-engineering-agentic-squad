@@ -342,6 +342,14 @@ func (s *Store) StartRun(req api.RunStartRequest) (api.RunStartResponse, error) 
 		if status != "running" {
 			return &Refusal{api.ReasonSweepNotActive, "the Sweep is " + status}
 		}
+		// Pause is checked when a Sweep starts, but a Sweep can run for a long
+		// time: an Operator who pauses meanwhile expects no further Run to
+		// start. Runs already started are not touched.
+		if p, err := paused(tx); err != nil {
+			return err
+		} else if p {
+			return &Refusal{api.ReasonPaused, "the Hub is paused by an Operator"}
+		}
 		cfg, err := queryActiveConfig(tx)
 		if err != nil {
 			return err
