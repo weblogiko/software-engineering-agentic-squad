@@ -140,9 +140,28 @@ Nothing is changed on your machine or on GitHub until you confirm, so you can ty
 
 For scripts there is a non-interactive form: `squad init --non-interactive --token-stdin` with `--platforms`, `--grok-path`, `--board`, `--repos`, `--agents`, `--interval` and `--ack-unprotected` (see `squad init --help`). It runs the same checks and stops at the first failure. There is no flag that takes the token itself, so it never appears in a command line.
 
-### Build and install
+### Install
 
-`squad` is a single Go binary, so you need [Go](https://go.dev/dl/) (the version in `go.mod` or newer). From the repository root, build it and put it on your `PATH`:
+On macOS or Linux, including a Raspberry Pi 4:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/weblogiko/software-engineering-agentic-squad/main/install.sh | sh
+squad version
+```
+
+The script downloads the latest GitHub release and installs `squad` into the Go bin folder: `$GOBIN` if it is set, otherwise `$(go env GOPATH)/bin` when Go is installed, otherwise `~/go/bin`. That directory has to be on your `PATH`.
+
+Run the script again to update. It replaces the binary only. `~/.squad` and the scheduled Sweep stay as they are. When a Sweep is already scheduled, the script replaces the binary that job runs, so the next Sweep uses the new version. A Sweep that is already running finishes on the copy it started with.
+
+`sh install.sh --version v1.2.3` installs that release. `--dir DIR` writes `DIR/squad`.
+
+Installing a release does not need Go. The script follows the latest release that is not a draft and not a prerelease, so a tag such as `v1.2.3-rc.1` is skipped.
+
+Versions are git tags. Pushing `v1.2.3` on a commit that contains [`.github/workflows/release.yml`](.github/workflows/release.yml) builds `squad_1.2.3_<os>_<arch>.tar.gz` for macOS and Linux, on amd64 and arm64, and publishes them with `checksums.txt`. `squad version` prints `1.2.3`.
+
+### Build from source
+
+Building from source needs [Go](https://go.dev/dl/) (the version in `go.mod` or newer). From the repository root:
 
 ```sh
 go build -o ~/.local/bin/squad ./cmd/squad     # make sure ~/.local/bin is on your PATH
@@ -155,7 +174,7 @@ Or install it into Go's own bin folder (`$(go env GOPATH)/bin`, usually `~/go/bi
 go install ./cmd/squad
 ```
 
-To try it without installing anything, run it straight from the source: `go run ./cmd/squad init`. Rebuild after pulling new changes, because the binary does not update itself, and a `squad` already installed keeps running the old code until you do.
+To try it without installing anything, run it straight from the source: `go run ./cmd/squad init`. A binary you built yourself stays on that commit until you rebuild it or run the installer.
 
 A typical first run:
 
@@ -175,7 +194,7 @@ Once running, open the Hub in a browser on your network. It is designed to have 
 
 One **Go** binary with subcommands, an embedded server-rendered UI and SQLite (a pure-Go driver, no cgo). It targets macOS and Linux on arm64 and x64, including a **Raspberry Pi 4 (4GB or more)** with an SSD: concurrency is configurable, transcripts are files with retention, and the database stays small. Heavy build and test workloads are better on a stronger machine. See [ADR 0005](docs/adr/0005-go-single-binary.md).
 
-You need at least one supported AI CLI, logged in, and a classic GitHub token with the `repo` and `project` scopes that can reach the repos you want monitored. Building needs Go.
+You need at least one supported AI CLI, logged in, and a classic GitHub token with the `repo` and `project` scopes that can reach the repos you want monitored. Installing a release does not need Go. Building from source needs the Go version in `go.mod` or newer.
 
 ## Contributing
 
@@ -203,3 +222,5 @@ Tests use fakes for GitHub, the Hub and the AI CLIs, so they need no network and
 | [`docs/spike/m1a-findings.md`](docs/spike/m1a-findings.md) | What the Claude and Cursor CLIs and GitHub Projects v2 actually do |
 | [`docs/m1a-skeleton-notes.md`](docs/m1a-skeleton-notes.md) | Details the skeleton settled |
 | `cmd/squad`, `internal/` | The `squad` binary and its packages |
+| [`install.sh`](install.sh) | Downloads the latest release into the Go bin folder, or updates the binary a scheduled Sweep already runs |
+| [`.goreleaser.yaml`](.goreleaser.yaml), [`.github/workflows/release.yml`](.github/workflows/release.yml) | Builds the release archives when a `v*` tag is pushed |

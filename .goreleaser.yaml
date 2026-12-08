@@ -1,0 +1,38 @@
+version: 2
+
+project_name: squad
+
+builds:
+  - main: ./cmd/squad
+    binary: squad
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/weblogiko/software-engineering-agentic-squad/internal/cli.Version={{ .Version }}
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - formats: [tar.gz]
+    # squad_1.2.3_darwin_arm64.tar.gz — the name install.sh downloads.
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    wrap_in_directory: false
+    # An empty match keeps the archive to the binary. The default list would
+    # also pack README.md.
+    files:
+      - none*
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+release:
+  # v1.2.3-rc.1 becomes a prerelease, which /releases/latest ignores.
+  prerelease: auto
