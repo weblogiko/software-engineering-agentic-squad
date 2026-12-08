@@ -179,4 +179,10 @@ if (install_from_archive "$tmp/$name" "$tmp/short.txt" "$name" "$tmp/nope/squad"
 	fail "short checksum was accepted"
 fi
 
+eq "$(classify_crontab 0 '*/30 * * * * squad sweep')" "*/30 * * * * squad sweep" "crontab text"
+eq "$(classify_crontab 1 'crontab: no crontab for user')" "" "missing crontab"
+if (classify_crontab 1 'crontab: permission denied') >/dev/null 2>&1; then
+	fail "a crontab error was ignored"
+fi
+
 printf 'done\n'

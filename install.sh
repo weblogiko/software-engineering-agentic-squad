@@ -410,13 +410,38 @@ path_hint() {
 	esac
 }
 
+# curl_gh downloads from GitHub and gives up if the connection stalls.
+# $1 is the overall time limit in seconds.
+curl_gh() {
+	limit=$1
+	shift
+	curl -fsSL --retry 3 --retry-delay 1 --connect-timeout 20 --max-time "$limit" "$@"
+}
+
 download() {
-	curl -fsSL --retry 3 --retry-delay 1 -o "$2" "$1"
+	curl_gh 300 -o "$2" "$1"
 }
 
 latest_tag() {
-	url=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest") || die "could not look up the latest release. Push a tag such as v0.1.0 first."
+	url=$(curl_gh 60 -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest") || die "could not look up the latest release. Push a tag such as v0.1.0 first."
 	release_tag_from_url "$url"
+}
+
+# classify_crontab turns the output of `crontab -l` into the text the
+# schedule reader uses. "no crontab" means there is no job. Any other
+# failure stops the install, so a cron Sweep is not left on the old binary.
+classify_crontab() {
+	status=$1
+	out=$2
+	if [ "$status" -eq 0 ]; then
+		printf '%s\n' "$out"
+		return 0
+	fi
+	case $out in
+	*"no crontab"*) return 0 ;;
+	esac
+	flat=$(printf '%s' "$out" | tr '\n' ' ')
+	die "could not read the crontab, so the scheduled Sweep's binary was not checked: $flat"
 }
 
 main() {
@@ -462,7 +487,8 @@ main() {
 	fi
 	cron_text=
 	if command -v crontab >/dev/null 2>&1; then
-		cron_text=$(crontab -l 2>/dev/null || true)
+		cron_out=$(crontab -l 2>&1) && cron_status=0 || cron_status=$?
+		cron_text=$(classify_crontab "$cron_status" "$cron_out")
 	fi
 	refresh_schedule "$home" "$cron_text"
 	dest=$(choose_dest "$home" "$dir_flag")
