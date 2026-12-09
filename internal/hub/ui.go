@@ -173,13 +173,25 @@ func securityHeaders(next http.Handler) http.Handler {
 
 // sameOrigin rejects cross-site state-changing requests (CSRF). The session
 // cookie is also SameSite=Strict.
+//
+// Referrer-Policy: no-referrer makes current browsers send the Origin token
+// "null" on a same-origin form POST. That token means an opaque origin, and
+// it has no host, so it must not be parsed and compared with r.Host. The
+// browser's Sec-Fetch-Site still has to say the request is same-origin or
+// user-initiated; a cross-site POST is refused either way.
 func (s *Server) sameOrigin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" && sfs != "none" {
+		sfs := r.Header.Get("Sec-Fetch-Site")
+		if sfs != "" && sfs != "same-origin" && sfs != "none" {
 			http.Error(w, "cross-site request refused", http.StatusForbidden)
 			return
 		}
-		if o := r.Header.Get("Origin"); o != "" {
+		if o := r.Header.Get("Origin"); o == "null" {
+			if sfs != "same-origin" && sfs != "none" {
+				http.Error(w, "cross-site request refused", http.StatusForbidden)
+				return
+			}
+		} else if o != "" {
 			u, err := url.Parse(o)
 			if err != nil || u.Host != r.Host {
 				http.Error(w, "cross-site request refused", http.StatusForbidden)
