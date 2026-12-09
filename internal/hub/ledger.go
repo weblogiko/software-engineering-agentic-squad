@@ -388,8 +388,14 @@ func (s *Store) StartRun(req api.RunStartRequest) (api.RunStartResponse, error) 
 		if cfg.Body.BudgetDailyUSD > 0 {
 			dayStart := now - now%86400
 			var spent float64
-			if err := tx.QueryRow(`SELECT COALESCE(SUM(u.usd_estimated), 0) FROM run_usage u JOIN runs r ON r.id = u.run_id WHERE r.started_at >= ?`, dayStart).Scan(&spent); err != nil {
+			var unpriced int
+			if err := tx.QueryRow(`SELECT COALESCE(SUM(u.usd_estimated), 0),
+				COALESCE(SUM(CASE WHEN COALESCE(u.measured, 0) = 0 AND (COALESCE(u.tokens_in, 0) + COALESCE(u.tokens_out, 0) + COALESCE(u.tokens_cached, 0)) > 0 THEN 1 ELSE 0 END), 0)
+				FROM run_usage u JOIN runs r ON r.id = u.run_id WHERE r.started_at >= ?`, dayStart).Scan(&spent, &unpriced); err != nil {
 				return err
+			}
+			if unpriced > 0 {
+				return &Refusal{api.ReasonBudgetExhausted, fmt.Sprintf("a Run today reported tokens but no cost, so the daily budget of %.2f USD cannot be checked", cfg.Body.BudgetDailyUSD)}
 			}
 			if spent >= cfg.Body.BudgetDailyUSD {
 				return &Refusal{api.ReasonBudgetExhausted, fmt.Sprintf("estimated spend today %.2f USD reached the budget of %.2f", spent, cfg.Body.BudgetDailyUSD)}

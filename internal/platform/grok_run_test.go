@@ -155,8 +155,16 @@ func TestGrokRunCountsAReportedCostAsMeasured(t *testing.T) {
 	}
 }
 
-func TestGrokRunLeavesAnExistingSandboxFileAlone(t *testing.T) {
-	exe, _ := fakeClaude(t, `echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","usage":{"inputTokens":1,"outputTokens":1}}'`)
+func TestGrokRunAppendsItsProfileAndRestoresAnExistingSandboxFile(t *testing.T) {
+	exe, rec := fakeClaude(t, `cat .grok/sandbox.toml > "$REC/sandbox"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","usage":{"inputTokens":1,"outputTokens":1}}'`)
+	script, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, []byte(strings.ReplaceAll(string(script), "$REC", rec)), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	r := baseGrok(t, exe)
 	if err := os.MkdirAll(filepath.Join(r.Dir, ".grok"), 0o700); err != nil {
 		t.Fatal(err)
@@ -168,8 +176,38 @@ func TestGrokRunLeavesAnExistingSandboxFileAlone(t *testing.T) {
 	if _, err := r.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	during := readRec(t, rec, "sandbox")
+	if !strings.Contains(during, "theirs") || !strings.Contains(during, "extends = \"workspace\"") || !strings.Contains(during, "\"/Users/u/.squad\"") {
+		t.Fatalf("profile during the run:\n%s", during)
+	}
+	if strings.Contains(readRec(t, rec, "args"), "--sandbox\nworkspace\n") {
+		t.Fatal("an existing file must not select the built-in workspace profile")
+	}
 	b, err := os.ReadFile(kept)
 	if err != nil || string(b) != "theirs\n" {
 		t.Fatalf("existing sandbox file: %q %v", b, err)
+	}
+}
+
+func TestGrokRunRefusesASymlinkedSandboxFile(t *testing.T) {
+	exe, _ := fakeClaude(t, `echo '{"type":"result"}'`)
+	r := baseGrok(t, exe)
+	outside := t.TempDir()
+	target := filepath.Join(outside, "sandbox.toml")
+	if err := os.WriteFile(target, []byte("secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(r.Dir, ".grok"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(r.Dir, ".grok", "sandbox.toml")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(target)
+	if err != nil || string(b) != "secret\n" {
+		t.Fatalf("symlink target changed: %q %v", b, err)
 	}
 }

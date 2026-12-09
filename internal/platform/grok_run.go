@@ -231,31 +231,80 @@ func (r GrokRun) Run(ctx context.Context) (RunResult, error) {
 	return follow(ctx, "grok run", r.Exe, filepath.Clean(r.Dir), args, r.Env, r.LogPath, r.Timeout, r.Progress, true)
 }
 
-// installSandbox writes .grok/sandbox.toml when the worktree does not already
-// have one, and returns the profile name to pass as --sandbox. An existing
-// file is left alone and the built-in workspace profile is used; the --deny
-// rules still apply.
+// installSandbox writes this run's sandbox profile into the worktree and
+// returns its name. A repository file is not a profile we will run: the
+// built-in workspace profile can read the whole host, and a project file can
+// replace a custom name. An existing regular file is kept, our profile is
+// appended for the run, and the original bytes are restored before return.
+// A symlink is refused so the write cannot land outside the worktree.
 func (r GrokRun) installSandbox() (profile string, cleanup func(), err error) {
-	dir := filepath.Join(r.Dir, ".grok")
+	dir := filepath.Join(filepath.Clean(r.Dir), ".grok")
 	path := filepath.Join(dir, "sandbox.toml")
-	if _, statErr := os.Stat(path); statErr == nil {
-		return "workspace", nil, nil
+	if err := refuseSymlink(dir); err != nil {
+		return "", nil, err
+	}
+	if err := refuseSymlink(path); err != nil {
+		return "", nil, err
 	}
 	var id [4]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		return "", nil, fmt.Errorf("grok run: sandbox profile: %w", err)
 	}
 	name := "squad" + hex.EncodeToString(id[:])
-	_, statErr := os.Stat(dir)
-	createdDir := os.IsNotExist(statErr)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	body := []byte(sandboxTOML(name, r.protectedPaths()))
+
+	fi, err := os.Lstat(path)
+	if err != nil && !os.IsNotExist(err) {
 		return "", nil, fmt.Errorf("grok run: sandbox profile: %w", err)
 	}
-	if err := os.WriteFile(path, []byte(sandboxTOML(name, r.protectedPaths())), 0o600); err != nil {
+	if err == nil {
+		if !fi.Mode().IsRegular() {
+			return "", nil, fmt.Errorf("grok run: %s is not a regular file", path)
+		}
+		original, err := os.ReadFile(path)
+		if err != nil {
+			return "", nil, fmt.Errorf("grok run: sandbox profile: %w", err)
+		}
+		merged := append([]byte{}, original...)
+		if len(merged) > 0 && merged[len(merged)-1] != '\n' {
+			merged = append(merged, '\n')
+		}
+		merged = append(merged, body...)
+		if err := os.WriteFile(path, merged, 0o600); err != nil {
+			return "", nil, fmt.Errorf("grok run: sandbox profile: %w", err)
+		}
+		if err := sandboxStaysInWorktree(r.Dir, path); err != nil {
+			_ = os.WriteFile(path, original, fi.Mode().Perm())
+			return "", nil, err
+		}
+		return name, func() { _ = os.WriteFile(path, original, fi.Mode().Perm()) }, nil
+	}
+
+	dirInfo, dirErr := os.Lstat(dir)
+	createdDir := os.IsNotExist(dirErr)
+	if dirErr != nil && !createdDir {
+		return "", nil, fmt.Errorf("grok run: sandbox profile: %w", dirErr)
+	}
+	if dirErr == nil && !dirInfo.IsDir() {
+		return "", nil, fmt.Errorf("grok run: %s is not a directory", dir)
+	}
+	if createdDir {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return "", nil, fmt.Errorf("grok run: sandbox profile: %w", err)
+		}
+	}
+	if err := os.WriteFile(path, body, 0o600); err != nil {
 		if createdDir {
 			_ = os.Remove(dir)
 		}
 		return "", nil, fmt.Errorf("grok run: sandbox profile: %w", err)
+	}
+	if err := sandboxStaysInWorktree(r.Dir, path); err != nil {
+		_ = os.Remove(path)
+		if createdDir {
+			_ = os.Remove(dir)
+		}
+		return "", nil, err
 	}
 	return name, func() {
 		_ = os.Remove(path)
@@ -263,6 +312,36 @@ func (r GrokRun) installSandbox() (profile string, cleanup func(), err error) {
 			_ = os.Remove(dir)
 		}
 	}, nil
+}
+
+func refuseSymlink(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("grok run: sandbox profile: %w", err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("grok run: %s is a symlink; refusing to write a sandbox profile through it", path)
+	}
+	return nil
+}
+
+func sandboxStaysInWorktree(work, path string) error {
+	root, err := filepath.EvalSymlinks(work)
+	if err != nil {
+		return fmt.Errorf("grok run: sandbox profile: %w", err)
+	}
+	got, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return fmt.Errorf("grok run: sandbox profile: %w", err)
+	}
+	rel, err := filepath.Rel(root, got)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("grok run: sandbox profile %s is outside the worktree", path)
+	}
+	return nil
 }
 
 func sandboxTOML(name string, deny []string) string {

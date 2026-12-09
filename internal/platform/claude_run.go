@@ -164,7 +164,8 @@ type Usage struct {
 	TokensOut   int64
 	TokensCache int64 // cache reads and writes together
 	USD         float64
-	// Measured is false when the CLI reported no usage (the unmeasured bucket).
+	// Measured is false when the CLI reported no cost. Token counts may still
+	// be set. Those runs stay in the unmeasured bucket.
 	Measured bool
 }
 
