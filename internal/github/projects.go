@@ -32,9 +32,14 @@ type Project struct {
 	Roles       []StatusOption
 }
 
+// Fields are listed by name. GitHub's field(name:) returns NOT_FOUND when
+// that name is absent, and the client treats any NOT_FOUND as a failure, so
+// a Project with no Role field yet would look like a Project that cannot be
+// opened. A missing name here just leaves that field empty.
 const projectFields = `id number title closed
-  field(name: "Status") { ... on ProjectV2SingleSelectField { id options { id name color description } } }
-  roleField: field(name: "Role") { ... on ProjectV2SingleSelectField { id options { id name color description } } }`
+  fields(first: 100) {
+    nodes { ... on ProjectV2SingleSelectField { id name options { id name color description } } }
+  }`
 
 const findProjectQuery = `query($owner: String!, $number: Int!) {
   repositoryOwner(login: $owner) {
@@ -49,14 +54,13 @@ type projectNode struct {
 	Number int    `json:"number"`
 	Title  string `json:"title"`
 	Closed bool   `json:"closed"`
-	Field  *struct {
-		ID      string         `json:"id"`
-		Options []StatusOption `json:"options"`
-	} `json:"field"`
-	RoleField *struct {
-		ID      string         `json:"id"`
-		Options []StatusOption `json:"options"`
-	} `json:"roleField"`
+	Fields struct {
+		Nodes []struct {
+			ID      string         `json:"id"`
+			Name    string         `json:"name"`
+			Options []StatusOption `json:"options"`
+		} `json:"nodes"`
+	} `json:"fields"`
 }
 
 // FindProject loads a Project by owner (organization or user) and number.
@@ -78,11 +82,17 @@ func (c *Client) FindProject(ctx context.Context, owner string, number int) (Pro
 		return Project{}, fmt.Errorf("%w: project %d of %s (or the token cannot see it)", ErrNotFound, number, owner)
 	}
 	p := Project{ID: n.ID, Number: n.Number, Title: n.Title, Owner: d.RepositoryOwner.Login, Closed: n.Closed}
-	if n.Field != nil {
-		p.StatusFieldID, p.Columns = n.Field.ID, n.Field.Options
-	}
-	if n.RoleField != nil && n.RoleField.ID != "" {
-		p.RoleFieldID, p.Roles = n.RoleField.ID, n.RoleField.Options
+	for _, f := range n.Fields.Nodes {
+		switch strings.ToLower(f.Name) {
+		case "status":
+			if p.StatusFieldID == "" {
+				p.StatusFieldID, p.Columns = f.ID, f.Options
+			}
+		case strings.ToLower(RoleFieldName):
+			if p.RoleFieldID == "" {
+				p.RoleFieldID, p.Roles = f.ID, f.Options
+			}
+		}
 	}
 	return p, nil
 }

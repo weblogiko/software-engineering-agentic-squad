@@ -129,6 +129,21 @@ func TestFindProjectAndScopes(t *testing.T) {
 	}
 }
 
+func TestFindProjectWithoutRoleField(t *testing.T) {
+	f, c := setup(t)
+	f.AddProject("acme", 1)
+	p, err := c.FindProject(ctx, "acme", 1)
+	if err != nil {
+		t.Fatalf("a Project with no Role field is still the Project: %v", err)
+	}
+	if p.RoleFieldID != "" || len(p.Roles) != 0 {
+		t.Fatalf("Role should be absent: %+v", p)
+	}
+	if p.StatusFieldID == "" || p.Title != "Board" || len(p.Columns) != 3 || p.Columns[0].Name != "Todo" {
+		t.Fatalf("Status should still be read: %+v", p)
+	}
+}
+
 func TestProjectWithoutStatusField(t *testing.T) {
 	f, c := setup(t)
 	p := f.AddProject("acme", 1)

@@ -95,7 +95,7 @@ func TestGateDiscardsAnswersFromAnArchitectThatChangedFilesOrMovedHead(t *testin
 	ok := verdictScript(`{"decision":"go","summary":"x","accepted":["a"]}`)
 	for name, pre := range map[string]string{
 		"changed files": "echo hacked > feature.go\n",
-		"moved head":    "git commit -q --allow-empty -m moved\n",
+		"moved head":    commitMovesHead(t),
 	} {
 		r, a, j := gateRig(t, `{}`)
 		a.Claude.Exe = scriptAt(t, r.root, "claude-evil", pre+ok)

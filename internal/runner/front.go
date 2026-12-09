@@ -40,6 +40,17 @@ func candidatesFrom(items []github.Item, columns map[string]string, stacks map[s
 	return out
 }
 
+// planNeedsRole reports whether any accepted entry writes the Role field.
+func planNeedsRole(entries []dispatch.Entry) bool {
+	for _, e := range entries {
+		switch e.Agent {
+		case dispatch.AgentPM, dispatch.AgentPO, dispatch.AgentArchitect:
+			return true
+		}
+	}
+	return false
+}
+
 // obviousPlan is the deterministic part of triage (ADR 0004): every Ticket
 // that exactly one Agent may act on gets an entry. Which Agents exist is the
 // Hub's business and is checked by Validate, not here.
@@ -77,6 +88,16 @@ func (s *Sweep) dispatchTickets(ctx context.Context, sweepID string, gh *github.
 	for _, r := range rejected {
 		// Ref and reason are checked values, not Ticket text.
 		s.say("  [not dispatched] %s: %s", r.Entry.Ticket, r.Reason)
+	}
+	// One read of the Board is shared by every card. Create Role once and
+	// keep the id, so the second PM card does not try to create it again.
+	if planNeedsRole(accepted) {
+		updated, err := gh.EnsureRoleField(ctx, *board)
+		if err != nil {
+			s.say("  [warn] Role field: %s", oneLine(err.Error()))
+		} else {
+			*board = updated
+		}
 	}
 	itemID := map[string]string{}
 	for _, it := range items {
