@@ -4,6 +4,53 @@ A squad of AI agents that runs on your own machine, watches your project board a
 
 > **Status: early skeleton.** This README mostly describes the system as designed. What runs today is the Hub, `squad user`, `squad init` and `squad sweep`, where a Sweep does pre-flight and fetch, and then, only for Agents an Operator has enabled in the Hub (`implementation-go`, `reviewer`), reviews and revises open squad PRs on Claude. Nothing creates a first PR from a Board Ticket yet. The [Usage](#usage) table says which commands exist. The design lives in [`CONTEXT.md`](CONTEXT.md) (glossary) and [`docs/adr/`](docs/adr/) (decisions). What the Claude and Cursor CLIs and GitHub Projects v2 actually do was checked in a spike: see [`docs/spike/m1a-findings.md`](docs/spike/m1a-findings.md). Codex and Gemini have not been checked.
 
+## Install
+
+The install script downloads the latest GitHub release for the machine it runs on. Releases are published for these systems:
+
+| System | Architectures |
+|--------|----------------|
+| macOS | Apple silicon (`arm64`) and Intel (`amd64`) |
+| Linux | x64 (`amd64`) and `arm64`, including a Raspberry Pi 4 on a 64-bit system |
+
+The script needs `curl`. It uses `curl` again to download the archive.
+
+### macOS
+
+Apple silicon and Intel:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/weblogiko/software-engineering-agentic-squad/main/install.sh | sh
+squad version
+```
+
+### Linux
+
+x64, arm64, and a Raspberry Pi 4:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/weblogiko/software-engineering-agentic-squad/main/install.sh | sh
+squad version
+```
+
+### Download the script, then run it
+
+On macOS or Linux, save the script and run it:
+
+```sh
+curl -fsSL -o install.sh https://raw.githubusercontent.com/weblogiko/software-engineering-agentic-squad/main/install.sh
+sh install.sh
+```
+
+`wget` fetches the same script:
+
+```sh
+wget -qO install.sh https://raw.githubusercontent.com/weblogiko/software-engineering-agentic-squad/main/install.sh
+sh install.sh
+```
+
+`squad version` prints the release it installed. The binary goes in `$GOBIN` if that is set, otherwise `$(go env GOPATH)/bin` when Go is installed, otherwise `~/go/bin`. That directory has to be on your `PATH`. Run the script again to update. What an update does to a scheduled Sweep, and how to pin a version, is under [Install details](#install-details).
+
 ## What it does
 
 You run a configuration script once. After that, a scheduled job on your machine checks your boards and repositories, and a set of agents does the work:
@@ -140,14 +187,9 @@ Nothing is changed on your machine or on GitHub until you confirm, so you can ty
 
 For scripts there is a non-interactive form: `squad init --non-interactive --token-stdin` with `--platforms`, `--grok-path`, `--board`, `--repos`, `--agents`, `--interval` and `--ack-unprotected` (see `squad init --help`). It runs the same checks and stops at the first failure. There is no flag that takes the token itself, so it never appears in a command line.
 
-### Install
+### Install details
 
-On macOS or Linux, including a Raspberry Pi 4:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/weblogiko/software-engineering-agentic-squad/main/install.sh | sh
-squad version
-```
+The commands for each system are in [Install](#install).
 
 The script downloads the latest GitHub release and installs `squad` into the Go bin folder: `$GOBIN` if it is set, otherwise `$(go env GOPATH)/bin` when Go is installed, otherwise `~/go/bin`. That directory has to be on your `PATH`.
 
