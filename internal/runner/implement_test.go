@@ -220,6 +220,28 @@ func TestImplementRevisionWithNoChangesAsksAHuman(t *testing.T) {
 	}
 }
 
+// gitBin is the git the test process found. Agent scripts run with
+// PATH=/usr/bin:/bin, which may not contain it.
+func gitBin(t *testing.T) string {
+	t.Helper()
+	p, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("git is not installed: %v", err)
+	}
+	return p
+}
+
+func quoteSh(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// commitMovesHead is a script that makes an empty commit and stops if that
+// commit did not happen, so a later verdict is not treated as a moved HEAD.
+func commitMovesHead(t *testing.T) string {
+	t.Helper()
+	return quoteSh(gitBin(t)) + " -c user.name=t -c user.email=t@t commit -q --allow-empty -m moved || exit 1\n"
+}
+
 func scriptAt(t *testing.T, dir, name, body string) string {
 	t.Helper()
 	p := filepath.Join(dir, name)

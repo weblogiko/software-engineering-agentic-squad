@@ -162,12 +162,20 @@ func (c *Client) EnsureRoleField(ctx context.Context, p Project) (Project, error
 			} `json:"createProjectV2Field"`
 		}
 		if err := c.graphql(ctx, createRoleFieldMutation, map[string]any{"project": p.ID, "name": RoleFieldName, "options": opts}, &d); err != nil {
-			return p, err
+			// Another card in this Sweep, or another process, may have created
+			// Role after this copy of the Project was read. Use that field
+			// instead of failing the rest of the Sweep.
+			again, ferr := c.FindProject(ctx, p.Owner, p.Number)
+			if ferr != nil || again.RoleFieldID == "" {
+				return p, err
+			}
+			p.RoleFieldID, p.Roles = again.RoleFieldID, again.Roles
+		} else {
+			if d.Create.Field.ID == "" {
+				return p, errors.New("github: unexpected response creating the Role field")
+			}
+			p.RoleFieldID, p.Roles = d.Create.Field.ID, d.Create.Field.Options
 		}
-		if d.Create.Field.ID == "" {
-			return p, errors.New("github: unexpected response creating the Role field")
-		}
-		p.RoleFieldID, p.Roles = d.Create.Field.ID, d.Create.Field.Options
 	}
 	have := map[string]bool{}
 	for _, o := range p.Roles {

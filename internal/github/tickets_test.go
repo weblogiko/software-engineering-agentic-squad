@@ -55,6 +55,28 @@ func TestEnsureRoleFieldCreatesItOnceAndNeverEditsAnExistingOne(t *testing.T) {
 	}
 }
 
+func TestEnsureRoleFieldReusesAFieldAnotherCallerCreated(t *testing.T) {
+	f, c, p, _ := boardWithRepo(t)
+	created, err := c.EnsureRoleField(ctx, p)
+	if err != nil || created.RoleFieldID == "" {
+		t.Fatalf("setup: %+v %v", created, err)
+	}
+	// This copy was read before Role existed. Creating it again must adopt
+	// the field that is already there, not fail the card.
+	again, err := c.EnsureRoleField(ctx, p)
+	if err != nil || again.RoleFieldID != created.RoleFieldID || len(again.Roles) != len(github.Roles) {
+		t.Fatalf("%+v %v", again, err)
+	}
+	missing := p
+	missing.Owner, missing.ID = "nobody", "PVT_missing"
+	if _, err := c.EnsureRoleField(ctx, missing); err == nil {
+		t.Fatal("a Project that cannot take the field should still fail")
+	}
+	if f.Projects[0].RoleFieldID != created.RoleFieldID {
+		t.Fatal("the failed call created a second Role field")
+	}
+}
+
 func TestCreateIssueValidatesAndReturnsNodeID(t *testing.T) {
 	_, c, _, repo := boardWithRepo(t)
 	is, err := c.CreateIssue(ctx, "acme/api", github.NewIssue{Title: "  Add login  ", Body: "details"})

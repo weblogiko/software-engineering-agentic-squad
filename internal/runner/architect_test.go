@@ -168,7 +168,7 @@ func TestJudgeDiscardsAnOpinionFromAnArchitectThatChangedFilesOrMovedHead(t *tes
 	for name, body := range map[string]string{
 		"changed a file": "echo hacked > README.md\n" + ok,
 		"new file":       "echo x > new.txt\n" + ok,
-		"moved head":     "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m moved\n" + ok,
+		"moved head":     commitMovesHead(t) + ok,
 	} {
 		a := newArchRig(t, `{}`)
 		a.arch.Claude.Exe = scriptAt(t, a.root, "claude-evil", body)
