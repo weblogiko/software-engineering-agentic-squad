@@ -206,7 +206,7 @@ func (s *Sweep) authoredByTheTrusted(cands []dispatch.Candidate, items []github.
 // runFirst is the first Implementation Run on a Ticket: no PR exists yet, so
 // the Runner opens one if the Agent changed anything.
 func (s *Sweep) runFirst(ctx context.Context, sweepID string, impl *Implementer, agent, repo, base string, t Ticket, thread []ThreadComment) (status string, stop bool, res ImplementResult) {
-	status, stop = s.withRun(ctx, sweepID, t.Key, repo, agent, impl.Claude.Model, func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
+	status, stop = s.withRun(ctx, sweepID, t.Key, repo, agent, modelOf(impl.Claude, impl.Grok), func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
 		var err error
 		res, err = impl.Implement(rctx, ImplementJob{
 			Repo: repo, Base: base, Ticket: t, Branch: BranchFor(t.Key), Round: 1, RunID: runID, Thread: thread,
@@ -256,7 +256,7 @@ func (s *Sweep) dispatchPM(ctx context.Context, sweepID string, gh *github.Clien
 		ArchitectEnabled: s.architectOn(cfg),
 	}
 	var res CardResult
-	status, stop := s.withRun(ctx, sweepID, e.Ticket, repo, dispatch.AgentPM, pm.Claude.Model, func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
+	status, stop := s.withRun(ctx, sweepID, e.Ticket, repo, dispatch.AgentPM, modelOf(pm.Claude, pm.Grok), func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
 		job.RunID = runID
 		var err error
 		res, err = pm.Card(rctx, job)

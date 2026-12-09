@@ -55,6 +55,7 @@ type Reviewer struct {
 	GH     *github.Client
 	Git    *gitwork.Repo
 	Claude platform.ClaudeRun // launch template, as for Implementer
+	Grok   *platform.GrokRun  // set instead of Claude when the run uses the agent command
 	// WorkRoot and LogDir are as for Implementer.
 	WorkRoot string
 	LogDir   string
@@ -148,7 +149,7 @@ func (rv *Reviewer) Review(ctx context.Context, job ReviewJob) (ReviewResult, er
 	run.Tools = []string{"Read", "Glob", "Grep"}
 	run.Allowed = []string{"Read", "Glob", "Grep"}
 	run.LogPath = filepath.Join(rv.LogDir, job.RunID+".jsonl")
-	res, err := run.Run(ctx)
+	res, err := launch(ctx, run, rv.Grok)
 	if err != nil {
 		return ReviewResult{}, err
 	}

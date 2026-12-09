@@ -40,6 +40,8 @@ const DefaultMaxRuns = 3
 // Workers builds the Agents for a repo. A Sweep with no Workers only reads.
 type Workers struct {
 	For func(repo, stack string, gh *github.Client) (*Implementer, *Reviewer, error)
+	// Platform is the name recorded on each Run ("claude" or "grok").
+	Platform string
 	// PM builds the PM, which is not tied to a repo. Nil leaves To Do cards alone.
 	PM func(gh *github.Client) *PM
 	// PO builds the Product Owner, which is not tied to a repo. Nil leaves
@@ -397,7 +399,7 @@ func (s *Sweep) event(ctx context.Context, kind, sweepID, ticket, msg string) {
 }
 
 func (s *Sweep) runReview(ctx context.Context, sweepID string, rev *Reviewer, repo string, pr github.PR, d github.PRDetail, dec trail.Decision, t Ticket, thread []ThreadComment, self string) (status string, stop bool) {
-	return s.withRun(ctx, sweepID, t.Key, repo, AgentReviewer, rev.Claude.Model, func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
+	return s.withRun(ctx, sweepID, t.Key, repo, AgentReviewer, modelOf(rev.Claude, rev.Grok), func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
 		res, err := rev.Review(rctx, ReviewJob{
 			Repo: repo, Base: pr.BaseRef, Branch: pr.HeadRef, PR: pr.Number, HeadSHA: d.HeadSHA,
 			Round:  max(dec.Round, 1), // routing gives round 0 before any trail entry exists
@@ -423,7 +425,7 @@ func (s *Sweep) runReview(ctx context.Context, sweepID string, rev *Reviewer, re
 }
 
 func (s *Sweep) runGate(ctx context.Context, sweepID string, arch *Architect, repo string, pr github.PR, d github.PRDetail, dec trail.Decision, t Ticket, thread []ThreadComment, self string) (status string, stop bool) {
-	return s.withRun(ctx, sweepID, t.Key, repo, dispatch.AgentArchitect, arch.Claude.Model, func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
+	return s.withRun(ctx, sweepID, t.Key, repo, dispatch.AgentArchitect, modelOf(arch.Claude, arch.Grok), func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
 		res, err := arch.Gate(rctx, GateJob{
 			Repo: repo, Base: pr.BaseRef, Branch: pr.HeadRef, PR: pr.Number, HeadSHA: d.HeadSHA,
 			Round:   max(dec.Round, 1),
@@ -448,7 +450,7 @@ func (s *Sweep) runGate(ctx context.Context, sweepID string, arch *Architect, re
 }
 
 func (s *Sweep) runRevision(ctx context.Context, sweepID string, impl *Implementer, agent, repo string, pr github.PR, d github.PRDetail, dec trail.Decision, t Ticket, thread []ThreadComment, self string) (status string, stop bool) {
-	return s.withRun(ctx, sweepID, t.Key, repo, agent, impl.Claude.Model, func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
+	return s.withRun(ctx, sweepID, t.Key, repo, agent, modelOf(impl.Claude, impl.Grok), func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
 		accepted, _ := acceptedByGate(d, self)
 		res, err := impl.Implement(rctx, ImplementJob{
 			Repo: repo, Base: pr.BaseRef, Ticket: t, Branch: pr.HeadRef, PR: pr.Number,
@@ -494,7 +496,11 @@ func failWith(r platform.RunResult, err error) api.RunFinishRequest {
 func (s *Sweep) withRun(ctx context.Context, sweepID, ticket, repo, agent, model string,
 	do func(ctx context.Context, runID string) (api.RunFinishRequest, string, error)) (status string, stop bool) {
 
-	start, err := s.Hub.StartRun(ctx, api.RunStartRequest{SweepID: sweepID, Ticket: ticket, Repo: repo, Agent: agent, Platform: "claude", Model: model})
+	platformName := "claude"
+	if s.Workers != nil && s.Workers.Platform != "" {
+		platformName = s.Workers.Platform
+	}
+	start, err := s.Hub.StartRun(ctx, api.RunStartRequest{SweepID: sweepID, Ticket: ticket, Repo: repo, Agent: agent, Platform: platformName, Model: model})
 	if err != nil {
 		var he *HubError
 		if errors.As(err, &he) && he.Body.Error == api.ErrRefused {

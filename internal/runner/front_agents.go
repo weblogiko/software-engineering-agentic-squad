@@ -238,7 +238,7 @@ func (s *Sweep) dispatchPO(ctx context.Context, sweepID string, gh *github.Clien
 		ArchitectEnabled: s.architectOn(cfg),
 	}
 	var needsHuman bool
-	status, stop := s.withRun(ctx, sweepID, e.Ticket, dispatch.RepoOf(e.Ticket), dispatch.AgentPO, po.Claude.Model, func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
+	status, stop := s.withRun(ctx, sweepID, e.Ticket, dispatch.RepoOf(e.Ticket), dispatch.AgentPO, modelOf(po.Claude, po.Grok), func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
 		job.RunID = runID
 		res, err := po.Refine(rctx, job)
 		needsHuman = res.NeedsHuman
@@ -287,7 +287,7 @@ func (s *Sweep) dispatchArchitect(ctx context.Context, sweepID string, gh *githu
 		}
 	}
 	var needsHuman bool
-	status, stop := s.withRun(ctx, sweepID, e.Ticket, repo, dispatch.AgentArchitect, arch.Claude.Model, func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
+	status, stop := s.withRun(ctx, sweepID, e.Ticket, repo, dispatch.AgentArchitect, modelOf(arch.Claude, arch.Grok), func(rctx context.Context, runID string) (api.RunFinishRequest, string, error) {
 		job.RunID = runID
 		res, err := arch.Judge(rctx, job)
 		needsHuman = res.NeedsHuman
