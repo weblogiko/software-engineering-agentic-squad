@@ -189,6 +189,64 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","usage
 	}
 }
 
+func TestGrokRunUsesWorkspaceWhenTheCustomSandboxCannotStart(t *testing.T) {
+	exe, rec := fakeClaude(t, `n=0
+if [ -f "$REC/n" ]; then n=$(cat "$REC/n"); fi
+n=$((n+1))
+echo "$n" > "$REC/n"
+printf '%s\n' "$@" > "$REC/args"
+if [ "$n" = 1 ]; then
+  echo 'warning: sandbox could not be applied: Landlock not available' >&2
+  exit 1
+fi
+echo '{"type":"result","subtype":"success","is_error":false,"result":"done","usage":{"inputTokens":1,"outputTokens":1}}'`)
+	script, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, []byte(strings.ReplaceAll(string(script), "$REC", rec)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := baseGrok(t, exe)
+	res, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != api.RunSucceeded || res.Text != "done" {
+		t.Fatalf("%+v", res)
+	}
+	if n := strings.TrimSpace(readRec(t, rec, "n")); n != "2" {
+		t.Fatalf("launches: %q", n)
+	}
+	if !strings.Contains(readRec(t, rec, "args"), "--sandbox\nworkspace\n") {
+		t.Fatalf("second launch:\n%s", readRec(t, rec, "args"))
+	}
+}
+
+func TestGrokRunDoesNotRetryAnOrdinaryCLIFailure(t *testing.T) {
+	exe, rec := fakeClaude(t, `echo x >> "$REC/n"
+echo boom >&2
+exit 3`)
+	script, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, []byte(strings.ReplaceAll(string(script), "$REC", rec)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := baseGrok(t, exe)
+	res, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != api.RunFailed || !strings.Contains(res.Error, "boom") {
+		t.Fatalf("%+v", res)
+	}
+	if n := strings.TrimSpace(readRec(t, rec, "n")); n != "x" {
+		t.Fatalf("launches: %q", n)
+	}
+}
+
 func TestGrokRunRefusesASymlinkedSandboxFile(t *testing.T) {
 	exe, _ := fakeClaude(t, `echo '{"type":"result"}'`)
 	r := baseGrok(t, exe)

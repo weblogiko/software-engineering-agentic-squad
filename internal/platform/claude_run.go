@@ -232,21 +232,26 @@ func (r ClaudeRun) Run(ctx context.Context) (RunResult, error) {
 	if err != nil {
 		return RunResult{}, err
 	}
-	return follow(ctx, "claude run", r.Exe, filepath.Clean(r.Dir), args, r.Env, r.LogPath, r.Timeout, r.Progress, false)
+	return follow(ctx, "claude run", r.Exe, filepath.Clean(r.Dir), args, r.Env, r.LogPath, r.Timeout, r.Progress, false, false)
 }
 
 // follow runs one headless CLI and folds a stream-json transcript into a
 // RunResult. label prefixes errors. unmeasuredWithoutCost records the usage
 // as unmeasured when the result line has no total_cost_usd: the agent
 // command often reports tokens and omits the dollar cost, and an omitted
-// cost is not a free run.
-func follow(ctx context.Context, label, exe, dir string, args, env []string, logPath string, timeout time.Duration, progress func(), unmeasuredWithoutCost bool) (RunResult, error) {
+// cost is not a free run. appendLog continues a transcript that this Run
+// already opened, which is how a sandbox fallback keeps the first warning.
+func follow(ctx context.Context, label, exe, dir string, args, env []string, logPath string, timeout time.Duration, progress func(), unmeasuredWithoutCost, appendLog bool) (RunResult, error) {
 	res := RunResult{LogPath: logPath}
 
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
 		return res, fmt.Errorf("%s: log directory: %w", label, err)
 	}
-	logf, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	flag := os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	if appendLog {
+		flag = os.O_WRONLY | os.O_CREATE | os.O_APPEND
+	}
+	logf, err := os.OpenFile(logPath, flag, 0o600)
 	if err != nil {
 		return res, fmt.Errorf("%s: open the transcript: %w", label, err)
 	}

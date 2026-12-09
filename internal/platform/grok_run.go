@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/api"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/runenv"
 )
 
@@ -228,7 +229,26 @@ func (r GrokRun) Run(ctx context.Context) (RunResult, error) {
 	if err != nil {
 		return RunResult{}, err
 	}
-	return follow(ctx, "grok run", r.Exe, filepath.Clean(r.Dir), args, r.Env, r.LogPath, r.Timeout, r.Progress, true)
+	res, err := follow(ctx, "grok run", r.Exe, filepath.Clean(r.Dir), args, r.Env, r.LogPath, r.Timeout, r.Progress, true, false)
+	if err != nil || !sandboxRefused(res) {
+		return res, err
+	}
+	// A custom profile with a deny list refuses to start when the kernel
+	// cannot enforce it (Landlock missing on Linux, bubblewrap missing for
+	// the deny mounts). A built-in profile warns and continues. Retry once
+	// with workspace so the Run is not dead on that machine. The --deny
+	// permission rules are still passed.
+	args, err = r.Args("workspace")
+	if err != nil {
+		return res, err
+	}
+	return follow(ctx, "grok run", r.Exe, filepath.Clean(r.Dir), args, r.Env, r.LogPath, r.Timeout, r.Progress, true, true)
+}
+
+// sandboxRefused reports the CLI stopped before a result because the
+// requested sandbox could not be applied.
+func sandboxRefused(res RunResult) bool {
+	return res.Status == api.RunFailed && strings.Contains(res.Error, "sandbox could not be applied")
 }
 
 // installSandbox writes this run's sandbox profile into the worktree and
