@@ -163,8 +163,15 @@ func TestCrossSitePostsAreRefused(t *testing.T) {
 		"opaque origin, same-origin":    {"Origin": "null", "Sec-Fetch-Site": "same-origin"},
 		"opaque origin, user-initiated": {"Origin": "null", "Sec-Fetch-Site": "none"},
 	} {
-		if rec := post(h, "/login", form, hdr); rec.Code != http.StatusSeeOther {
-			t.Errorf("%s must work: %d %s", name, rec.Code, rec.Body.String())
+		rec := post(h, "/login", form, hdr)
+		c := sessionCookieOf(rec)
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" || c == nil {
+			t.Errorf("%s: got %d location %q cookie %v body %s", name, rec.Code, rec.Header().Get("Location"), c != nil, rec.Body.String())
+			continue
+		}
+		home := get(h, "/", c)
+		if home.Code != http.StatusOK || !strings.Contains(home.Body.String(), "Needs Human") || !strings.Contains(home.Body.String(), "alice") {
+			t.Errorf("%s: session cookie did not open the home page: %d %s", name, home.Code, home.Body.String())
 		}
 	}
 	if rec := post(h, "/logout", nil, map[string]string{"Origin": "https://evil.example"}); rec.Code != http.StatusForbidden {
