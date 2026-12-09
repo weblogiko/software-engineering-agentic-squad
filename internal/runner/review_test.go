@@ -188,7 +188,7 @@ func TestReviewerGetsTheDiffInItsPromptAndNoShell(t *testing.T) {
 
 func TestReviewDiscardsAVerdictFromAReviewerThatMovedHead(t *testing.T) {
 	r, rv, j := reviewRig(t, `{"verdict":"approved","summary":"ok"}`)
-	rv.Claude.Exe = scriptAt(t, r.root, "claude-mv", "git commit -q --allow-empty -m moved\n"+verdictScript(`{"verdict":"approved","summary":"ok"}`))
+	rv.Claude.Exe = scriptAt(t, r.root, "claude-mv", "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m moved\n"+verdictScript(`{"verdict":"approved","summary":"ok"}`))
 	n := len(r.repo.PRs[0].Comments)
 	res, err := rv.Review(context.Background(), j)
 	if err != nil || res.Outcome != ReviewFailed || len(r.repo.PRs[0].Comments) != n {
