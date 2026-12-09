@@ -151,13 +151,28 @@ func TestCrossSitePostsAreRefused(t *testing.T) {
 		"cross-site fetch metadata": {"Sec-Fetch-Site": "cross-site"},
 		"same-site fetch metadata":  {"Sec-Fetch-Site": "same-site"},
 		"foreign origin":            {"Origin": "https://evil.example"},
+		"opaque origin, no site":    {"Origin": "null"},
+		"opaque origin, cross-site": {"Origin": "null", "Sec-Fetch-Site": "cross-site"},
 	} {
 		if rec := post(h, "/login", form, hdr); rec.Code != http.StatusForbidden || sessionCookieOf(rec) != nil {
 			t.Errorf("%s: got %d", name, rec.Code)
 		}
 	}
-	if rec := post(h, "/login", form, map[string]string{"Origin": "https://hub.test", "Sec-Fetch-Site": "same-origin"}); rec.Code != http.StatusSeeOther {
-		t.Errorf("same-origin must work: %d", rec.Code)
+	for name, hdr := range map[string]map[string]string{
+		"same-origin":                   {"Origin": "https://hub.test", "Sec-Fetch-Site": "same-origin"},
+		"opaque origin, same-origin":    {"Origin": "null", "Sec-Fetch-Site": "same-origin"},
+		"opaque origin, user-initiated": {"Origin": "null", "Sec-Fetch-Site": "none"},
+	} {
+		rec := post(h, "/login", form, hdr)
+		c := sessionCookieOf(rec)
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" || c == nil {
+			t.Errorf("%s: got %d location %q cookie %v body %s", name, rec.Code, rec.Header().Get("Location"), c != nil, rec.Body.String())
+			continue
+		}
+		home := get(h, "/", c)
+		if home.Code != http.StatusOK || !strings.Contains(home.Body.String(), "Needs Human") || !strings.Contains(home.Body.String(), "alice") {
+			t.Errorf("%s: session cookie did not open the home page: %d %s", name, home.Code, home.Body.String())
+		}
 	}
 	if rec := post(h, "/logout", nil, map[string]string{"Origin": "https://evil.example"}); rec.Code != http.StatusForbidden {
 		t.Errorf("cross-site logout: %d", rec.Code)
