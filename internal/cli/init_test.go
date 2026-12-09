@@ -360,7 +360,8 @@ func TestInitUsageErrors(t *testing.T) {
 	for name, a := range map[string][]string{
 		"no board":     {"--non-interactive", "--token-stdin"},
 		"bad board":    {"--non-interactive", "--board", "nonsense"},
-		"bad platform": {"--platforms", "gemini", "--board", "acme/1", "--non-interactive"},
+		"bad platform":  {"--platforms", "gemini", "--board", "acme/1", "--non-interactive"},
+		"two platforms": {"--platforms", "claude,grok", "--board", "acme/1", "--non-interactive"},
 		"bad interval": {"--interval", "1", "--board", "acme/1", "--non-interactive"},
 		"extra arg":    {"extra"},
 		"no terminal":  {"--board", "acme/1"},

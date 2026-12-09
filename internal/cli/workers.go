@@ -36,8 +36,7 @@ var stackTools = map[string][]string{
 }
 
 // buildWorkers returns what lets a Sweep launch Agent Runs, or nil when no
-// platform is set up. Claude is used when it is enabled. Otherwise the agent
-// command is used when Grok is enabled.
+// platform is set up. The launcher is the one platform squad init enabled.
 func buildWorkers(e *Env, p config.Paths, host config.Config, token secrets.Secret) (*runner.Workers, error) {
 	exe, grok, err := workerExe(e, host)
 	if err != nil || exe == "" {
@@ -114,10 +113,27 @@ func buildWorkers(e *Env, p config.Paths, host config.Config, token secrets.Secr
 	}}, nil
 }
 
-// workerExe picks the CLI a Sweep launches. Claude wins when both platforms
-// are enabled, so an existing install keeps launching Claude.
+// workerExe picks the CLI a Sweep launches: the single platform squad init
+// enabled. None means Agents stay off. More than one is a broken host config,
+// not a reason to prefer Claude or fall back to Grok.
 func workerExe(e *Env, host config.Config) (exe string, grok bool, err error) {
-	if pc, ok := host.Platforms["claude"]; ok && pc.Enabled {
+	on := host.EnabledPlatforms()
+	switch len(on) {
+	case 0:
+		return "", false, nil
+	case 1:
+	default:
+		return "", false, fmt.Errorf("the host config enables more than one AI platform (%s); squad init selects one, and that is the one a Sweep launches", strings.Join(on, ", "))
+	}
+	name := on[0]
+	pc := host.Platforms[name]
+	switch name {
+	case "grok":
+		if pc.Path == "" || !filepath.IsAbs(pc.Path) {
+			return "", false, fmt.Errorf("platforms.grok.path must be the absolute path of the agent command")
+		}
+		return pc.Path, true, nil
+	case "claude":
 		exe = pc.Path
 		if exe == "" {
 			if e.LookPath == nil {
@@ -128,15 +144,9 @@ func workerExe(e *Env, host config.Config) (exe string, grok bool, err error) {
 			}
 		}
 		return exe, false, nil
+	default:
+		return "", false, fmt.Errorf("platforms: %q is not a launcher this Sweep knows", name)
 	}
-	pc, ok := host.Platforms["grok"]
-	if !ok || !pc.Enabled {
-		return "", false, nil
-	}
-	if pc.Path == "" || !filepath.IsAbs(pc.Path) {
-		return "", false, fmt.Errorf("platforms.grok.path must be the absolute path of the agent command")
-	}
-	return pc.Path, true, nil
 }
 
 // launchTmpl is the Claude template or the agent-command template, never both.

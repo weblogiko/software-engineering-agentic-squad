@@ -86,3 +86,28 @@ func TestSweepRunsThePMThroughTheAgentCommandWhenOnlyGrokIsEnabled(t *testing.T)
 		t.Fatalf("card status %q", status)
 	}
 }
+
+func TestWorkerExeUsesTheOneEnabledPlatform(t *testing.T) {
+	e := &Env{}
+	both := config.Config{Platforms: map[string]config.PlatformConfig{
+		"claude": {Enabled: true, Path: "/usr/bin/claude"},
+		"grok":   {Enabled: true, Path: "/opt/grok/agent"},
+	}}
+	if _, _, err := workerExe(e, both); err == nil || !strings.Contains(err.Error(), "more than one") {
+		t.Fatal(err)
+	}
+	exe, grok, err := workerExe(e, config.Config{Platforms: map[string]config.PlatformConfig{
+		"claude": {Enabled: false, Path: "/usr/bin/claude"},
+		"grok":   {Enabled: true, Path: "/opt/grok/agent"},
+	}})
+	if err != nil || !grok || exe != "/opt/grok/agent" {
+		t.Fatalf("grok: exe %q grok %v err %v", exe, grok, err)
+	}
+	exe, grok, err = workerExe(e, config.Config{Platforms: map[string]config.PlatformConfig{
+		"claude": {Enabled: true, Path: "/usr/bin/claude"},
+		"grok":   {Enabled: false, Path: "/opt/grok/agent"},
+	}})
+	if err != nil || grok || exe != "/usr/bin/claude" {
+		t.Fatalf("claude: exe %q grok %v err %v", exe, grok, err)
+	}
+}

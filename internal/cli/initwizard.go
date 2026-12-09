@@ -134,37 +134,24 @@ func wizPlatforms(ctx context.Context, e *Env, u *initUI, f initFlags, st *initS
 	u.say("  grok    Grok Build, the `agent` command. I'll use the launcher on this")
 	u.say("          machine, and ask where it is only if it is not there.")
 	u.say("")
-	u.say("Name the ones you want, separated by commas. I'll check each one is")
-	u.say("installed and logged in; this costs nothing.")
+	u.say("Name one. A Sweep launches that tool, and only that tool.")
+	u.say("I'll check it is installed and logged in; this costs nothing.")
+	u.say("To use the other one later, run squad init again and name it.")
 	def := f.platforms
 	if def == "" {
-		var on []string
-		for _, n := range config.KnownPlatforms {
-			if pc, ok := h.Platforms[n]; ok && pc.Enabled {
-				on = append(on, n)
-			}
+		on := h.EnabledPlatforms()
+		if len(on) == 1 {
+			def = on[0]
 		}
-		def = strings.Join(on, ",")
-	}
-	if def == "" {
-		def = strings.Join(config.KnownPlatforms, ",")
 	}
 	for {
-		ans, err := u.line("Which AI tools do you use? ("+strings.Join(config.KnownPlatforms, ", ")+")", def)
+		ans, err := u.line("Which AI tool should the Squad use? ("+strings.Join(config.KnownPlatforms, " or ")+")", def)
 		if err != nil {
 			return err
 		}
-		var chosen []string
-		bad := ""
-		for _, n := range splitList(ans) {
-			if !isKnownPlatform(n) {
-				bad = n
-				break
-			}
-			chosen = append(chosen, n)
-		}
-		if bad != "" || len(chosen) == 0 {
-			u.say("I don't know %q. Please choose from: %s.", bad, strings.Join(config.KnownPlatforms, ", "))
+		chosen := splitList(ans)
+		if len(chosen) != 1 || !isKnownPlatform(chosen[0]) {
+			u.say("Name one of these: %s.", strings.Join(config.KnownPlatforms, ", "))
 			continue
 		}
 		for k := range h.Platforms {
@@ -172,21 +159,15 @@ func wizPlatforms(ctx context.Context, e *Env, u *initUI, f initFlags, st *initS
 			pc.Enabled = false
 			h.Platforms[k] = pc
 		}
-		kept := 0
-		for _, name := range chosen {
-			ok, err := wizOnePlatform(ctx, e, u, f, st, name)
-			if err != nil {
-				return err
-			}
-			if ok {
-				kept++
-			}
+		ok, err := wizOnePlatform(ctx, e, u, f, st, chosen[0])
+		if err != nil {
+			return err
 		}
-		if kept > 0 {
+		if ok {
 			return nil
 		}
 		u.say("")
-		u.say("No AI tool is ready yet. The Squad needs at least one. Let's try again.")
+		u.say("No AI tool is ready yet. The Squad needs one. Let's try again.")
 	}
 }
 

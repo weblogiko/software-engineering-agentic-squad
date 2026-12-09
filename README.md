@@ -175,7 +175,7 @@ One binary, `squad`. Only the first six commands exist so far; the rest are the 
 
 `squad init` is a guided setup. Run it in a terminal and it asks, one question at a time, explaining what it needs and checking each answer straight away:
 
-1. **AI tools**: which of Claude and Grok you use. The step lists the available providers (`claude`, `grok`). It checks each is installed and logged in, and tells you how to fix it if not. For Grok it uses the `agent` launcher (`~/.local/bin/agent`, which the installer links to `~/.grok/bin/agent-host`). It asks for a path only when that launcher is not there.
+1. **AI tool**: which one of Claude or Grok the Squad should launch. The step lists the available providers (`claude`, `grok`) and accepts one. It checks that one is installed and logged in, and tells you how to fix it if not. For Grok it uses the `agent` launcher (`~/.local/bin/agent`, which the installer links to `~/.grok/bin/agent-host`). It asks for a path only when that launcher is not there. To switch later, run `squad init` again and name the other tool.
 2. **GitHub token**: a classic token with the `repo` and `project` scopes. It shows where to create one, hides what you type, checks it, and stores it in a `0600` file.
 3. **Project board**: the GitHub Project as `owner/number`, read off its URL. It shows which columns it will add.
 4. **Repositories**: each as `owner/name`, with its main language. It checks your token can push and that the default branch is protected. If GitHub can't say (a free private repo), it explains the risk and asks whether you accept it on this machine.
@@ -185,7 +185,7 @@ One binary, `squad`. Only the first six commands exist so far; the rest are the 
 
 Nothing is changed on your machine or on GitHub until you confirm, so you can type `quit` (or `q`, or `exit`) at any question to stop with nothing changed, or `back` (or `b`) to return to the previous step with your answers kept. After you confirm, it adds any missing board columns, writes the Hub configuration and the host config, generates the Hub-Runner secret, and installs the schedule last (`launchd` on macOS, a `systemd` timer on Linux, `cron` as fallback). It is **idempotent**: run it again and each question suggests your current answer, only what differs is changed, and it never duplicates a job or column. It never deletes anything. There is no dry-run flag. The Hub creates its self-signed certificate the first time you run `squad hub serve`.
 
-For scripts there is a non-interactive form: `squad init --non-interactive --token-stdin` with `--platforms`, `--grok-path`, `--board`, `--repos`, `--agents`, `--interval` and `--ack-unprotected` (see `squad init --help`). It runs the same checks and stops at the first failure. There is no flag that takes the token itself, so it never appears in a command line.
+For scripts there is a non-interactive form: `squad init --non-interactive --token-stdin` with `--platforms` (`claude` or `grok`, one of them), `--grok-path`, `--board`, `--repos`, `--agents`, `--interval` and `--ack-unprotected` (see `squad init --help`). It runs the same checks and stops at the first failure. There is no flag that takes the token itself, so it never appears in a command line.
 
 ### Install details
 
