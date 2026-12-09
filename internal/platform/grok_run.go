@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/api"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/runenv"
 )
 
@@ -228,7 +229,85 @@ func (r GrokRun) Run(ctx context.Context) (RunResult, error) {
 	if err != nil {
 		return RunResult{}, err
 	}
-	return follow(ctx, "grok run", r.Exe, filepath.Clean(r.Dir), args, r.Env, r.LogPath, r.Timeout, r.Progress, true)
+	started := time.Now()
+	res, err := follow(ctx, "grok run", r.Exe, filepath.Clean(r.Dir), args, r.Env, r.LogPath, r.Timeout, r.Progress, true, false, followLog{})
+	if err != nil || !r.canFallbackSandbox(res) {
+		return res, err
+	}
+	// The two attempts share one timeout. A second full budget would let the
+	// run last almost twice as long as r.Timeout.
+	remain := r.Timeout - time.Since(started)
+	if remain <= 0 {
+		return res, nil
+	}
+	// A custom profile with a deny list refuses to start when the kernel
+	// cannot enforce it (Landlock missing on Linux, bubblewrap missing for
+	// the deny mounts). A built-in profile warns and continues. Retry once
+	// with workspace so a read-only Run is not dead on that machine. The
+	// --deny permission rules are still passed. The first warning is written
+	// into the transcript: a successful retry replaces this result, and the
+	// log is what shows the custom sandbox was not applied.
+	// stdoutBytes is zero here, so the first attempt added nothing to the
+	// transcript. The note below is the first thing that counts toward the cap.
+	prior := followLog{truncated: res.LogTruncated}
+	if err := appendSandboxNote(res.LogPath, res.Error, &prior); err != nil {
+		return res, nil
+	}
+	args, err = r.Args("workspace")
+	if err != nil {
+		return res, err
+	}
+	return follow(ctx, "grok run", r.Exe, filepath.Clean(r.Dir), args, r.Env, r.LogPath, remain, r.Progress, true, true, prior)
+}
+
+// canFallbackSandbox is the startup refusal that a built-in profile can
+// survive. It is not a retry after the agent has acted, and it is not a
+// retry for a run that can execute shell commands: workspace drops the
+// kernel deny list, and the --deny rules do not cover Shell, so go test
+// could read the protected paths.
+func (r GrokRun) canFallbackSandbox(res RunResult) bool {
+	return sandboxRefused(res) && res.stdoutBytes == 0 && !r.allowsShell()
+}
+
+// allowsShell reports a tool list or allow rule that can run a shell command.
+func (r GrokRun) allowsShell() bool {
+	for _, t := range r.Tools {
+		if t == "Bash" {
+			return true
+		}
+	}
+	for _, a := range r.Allowed {
+		if strings.HasPrefix(a, "Bash(") {
+			return true
+		}
+	}
+	return false
+}
+
+// appendSandboxNote records why the custom sandbox was skipped. A note that
+// would cross maxLogBytes is omitted and the cap is marked used.
+func appendSandboxNote(path, warning string, prior *followLog) error {
+	line := "sandbox fallback: " + warning + "\n"
+	if prior.n+len(line) > maxLogBytes {
+		prior.truncated = true
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := f.WriteString(line); err != nil {
+		return err
+	}
+	prior.n += len(line)
+	return nil
+}
+
+// sandboxRefused reports the CLI stopped before a result because the
+// requested sandbox could not be applied.
+func sandboxRefused(res RunResult) bool {
+	return res.Status == api.RunFailed && strings.Contains(res.Error, "sandbox could not be applied")
 }
 
 // installSandbox writes this run's sandbox profile into the worktree and
