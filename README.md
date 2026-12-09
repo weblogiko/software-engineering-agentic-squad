@@ -160,7 +160,7 @@ The reasoning is in [ADR 0002](docs/adr/0002-humans-merge-enforced-by-credential
 
 ## Usage
 
-One binary, `squad`. Only the first six commands exist so far; the rest are the intended interface.
+One binary, `squad`. Only the first seven commands exist so far; the rest are the intended interface.
 
 | Command | Purpose | Exists |
 |---------|---------|--------|
@@ -168,6 +168,7 @@ One binary, `squad`. Only the first six commands exist so far; the rest are the 
 | `squad sweep` | Run one Sweep: pre-flight, fetch, then review or revise open squad PRs for enabled Agents. Normally invoked by the scheduler. | yes |
 | `squad hub serve` | Run the Hub server. | yes |
 | `squad user add\|passwd\|role\|remove\|list` | Manage Hub users (host only). | yes |
+| `squad config platform` | Show or switch the one AI platform this machine launches. Host only. | yes |
 | `squad uninstall` | Guided removal: the scheduled job, the `squad` binary and, if you choose, the squad home (config, Hub database, logs, secrets). | yes |
 | `squad version` | Print the version. | yes |
 | `squad doctor` | Re-run the pre-flight checks. | not yet |
@@ -175,7 +176,7 @@ One binary, `squad`. Only the first six commands exist so far; the rest are the 
 
 `squad init` is a guided setup. Run it in a terminal and it asks, one question at a time, explaining what it needs and checking each answer straight away:
 
-1. **AI tool**: which one of Claude or Grok the Squad should launch. The step lists the available providers (`claude`, `grok`) and accepts one. It checks that one is installed and logged in, and tells you how to fix it if not. For Grok it uses the `agent` launcher (`~/.local/bin/agent`, which the installer links to `~/.grok/bin/agent-host`). It asks for a path only when that launcher is not there. To switch later, run `squad init` again and name the other tool.
+1. **AI tool**: which one of Claude or Grok the Squad should launch. The step lists the available providers (`claude`, `grok`) and accepts one. It checks that one is installed and logged in, and tells you how to fix it if not. For Grok it uses the `agent` launcher (`~/.local/bin/agent`, which the installer links to `~/.grok/bin/agent-host`). It asks for a path only when that launcher is not there. To switch later, run `squad config platform claude` or `squad config platform grok`. That command checks the tool the same way and writes the host config only when the check passes. `squad init` still accepts one platform if you run the whole setup again.
 2. **GitHub token**: a classic token with the `repo` and `project` scopes. It shows where to create one, hides what you type, checks it, and stores it in a `0600` file.
 3. **Project board**: the GitHub Project as `owner/number`, read off its URL. It shows which columns it will add.
 4. **Repositories**: each as `owner/name`, with its main language. It checks your token can push and that the default branch is protected. If GitHub can't say (a free private repo), it explains the risk and asks whether you accept it on this machine.

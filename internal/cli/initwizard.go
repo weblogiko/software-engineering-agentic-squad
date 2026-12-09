@@ -136,7 +136,7 @@ func wizPlatforms(ctx context.Context, e *Env, u *initUI, f initFlags, st *initS
 	u.say("")
 	u.say("Name one. A Sweep launches that tool, and only that tool.")
 	u.say("I'll check it is installed and logged in; this costs nothing.")
-	u.say("To use the other one later, run squad init again and name it.")
+	u.say("To use the other one later, run: squad config platform <name>")
 	def := f.platforms
 	if def == "" {
 		on := h.EnabledPlatforms()
