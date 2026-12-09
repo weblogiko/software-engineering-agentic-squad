@@ -38,6 +38,7 @@ const (
 type ProductOwner struct {
 	GH     *github.Client
 	Claude platform.ClaudeRun // launch template, as for PM
+	Grok   *platform.GrokRun  // set instead of Claude when the run uses the agent command
 	// WorkRoot holds the empty scratch directory each Run starts in; LogDir
 	// the transcripts. Neither may be inside Claude.DenyRead.
 	WorkRoot string
@@ -161,7 +162,7 @@ func (po *ProductOwner) Refine(ctx context.Context, job RefineJob) (RefineResult
 	run.Dir, run.Prompt, run.Schema = dir, prompt, refineSchema
 	run.Tools, run.Allowed = []string{"Read"}, []string{"Read"}
 	run.LogPath = filepath.Join(po.LogDir, job.RunID+".jsonl")
-	res, err := run.Run(ctx)
+	res, err := launch(ctx, run, po.Grok)
 	if err != nil {
 		return RefineResult{}, err
 	}

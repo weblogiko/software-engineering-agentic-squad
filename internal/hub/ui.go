@@ -66,7 +66,7 @@ nav button{margin:0;background:#57606a}
 <div class="card"><h1>Costs</h1>
 <p>Today (UTC): <strong>{{usd .Costs.SpentTodayUSD}}</strong> estimated of
 {{if gt .Costs.BudgetUSD 0.0}}a daily budget of <strong>{{usd .Costs.BudgetUSD}}</strong>.{{else}}no daily budget (budget_daily_usd is 0).{{end}}</p>
-<p class="muted">Last 14 days. Tokens come from measured Runs only. Unmeasured counts finished Runs whose platform reported no usage; their cost is not zero, it is unknown. USD figures are the Runner's estimates.</p>
+<p class="muted">Last 14 days. Token columns add every finished Run that reported counts. Unmeasured counts finished Runs whose platform reported no cost. That cost is unknown, not zero, and it is left out of the USD columns. USD figures are the Runner's estimates.</p>
 <h2>Per Agent</h2>
 {{if .Costs.ByAgent}}<table><tr><th>Agent</th><th>Runs</th><th>Tokens in</th><th>Tokens out</th><th>Tokens cached</th><th>Unmeasured</th><th>Est. USD</th></tr>{{template "costsrows" .Costs.ByAgent}}</table>{{else}}<p class="muted">No Runs in this period.</p>{{end}}
 <h2>Per day</h2>

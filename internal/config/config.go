@@ -43,6 +43,19 @@ type RiskConfig struct {
 // KnownPlatforms are the platforms M1 supports.
 var KnownPlatforms = []string{"claude", "grok"}
 
+// EnabledPlatforms returns the known platforms marked enabled, in
+// KnownPlatforms order. A Sweep launches the one that is enabled. squad init
+// turns the others off.
+func (c Config) EnabledPlatforms() []string {
+	var on []string
+	for _, name := range KnownPlatforms {
+		if pc, ok := c.Platforms[name]; ok && pc.Enabled {
+			on = append(on, name)
+		}
+	}
+	return on
+}
+
 // HubConfig holds the two Hub listeners (decision 32).
 type HubConfig struct {
 	// UIListen is where the web UI listens (TLS, login). "auto" picks a

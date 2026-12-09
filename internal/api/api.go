@@ -272,8 +272,9 @@ type RunFinishRequest struct {
 	TokensOut    int64   `json:"tokens_out"`
 	TokensCached int64   `json:"tokens_cached"`
 	USDEstimated float64 `json:"usd_estimated"`
-	// Measured is false when the platform reported no usage (the
-	// "unmeasured" bucket).
+	// Measured is false when the platform reported no cost. Token counts may
+	// still be set. Those runs stay in the unmeasured bucket, and the missing
+	// cost is not treated as zero.
 	Measured     bool   `json:"measured"`
 	PriceVersion int    `json:"price_version,omitempty"`
 	LogPath      string `json:"log_path,omitempty"`

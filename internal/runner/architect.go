@@ -35,6 +35,7 @@ type Architect struct {
 	GH     *github.Client
 	Git    *gitwork.Repo
 	Claude platform.ClaudeRun // launch template, as for Reviewer
+	Grok   *platform.GrokRun  // set instead of Claude when the run uses the agent command
 	// WorkRoot and LogDir are as for Reviewer.
 	WorkRoot string
 	LogDir   string
@@ -164,7 +165,7 @@ func (a *Architect) Judge(ctx context.Context, job ArchitectJob) (ArchitectResul
 	run.Tools = []string{"Read", "Glob", "Grep"}
 	run.Allowed = []string{"Read", "Glob", "Grep"}
 	run.LogPath = filepath.Join(a.LogDir, job.RunID+".jsonl")
-	res, err := run.Run(ctx)
+	res, err := launch(ctx, run, a.Grok)
 	if err != nil {
 		return ArchitectResult{}, err
 	}

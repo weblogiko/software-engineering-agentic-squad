@@ -164,7 +164,8 @@ type Usage struct {
 	TokensOut   int64
 	TokensCache int64 // cache reads and writes together
 	USD         float64
-	// Measured is false when the CLI reported no usage (the unmeasured bucket).
+	// Measured is false when the CLI reported no cost. Token counts may still
+	// be set. Those runs stay in the unmeasured bucket.
 	Measured bool
 }
 
@@ -211,8 +212,16 @@ type resultLine struct {
 		OutputTokens        int64 `json:"output_tokens"`
 		CacheCreationTokens int64 `json:"cache_creation_input_tokens"`
 		CacheReadTokens     int64 `json:"cache_read_input_tokens"`
+		// The agent command's stream-json result uses camelCase counts.
+		InputCamel      int64 `json:"inputTokens"`
+		OutputCamel     int64 `json:"outputTokens"`
+		CacheReadCamel  int64 `json:"cacheReadTokens"`
+		CacheWriteCamel int64 `json:"cacheWriteTokens"`
 	} `json:"usage"`
 	PermissionDenials []json.RawMessage `json:"permission_denials"`
+	// hasCost is true when the result line carried total_cost_usd. A float
+	// cannot tell an omitted cost from a reported zero.
+	hasCost bool
 }
 
 // Run launches Claude, follows its output until it exits, and returns the
@@ -223,22 +232,31 @@ func (r ClaudeRun) Run(ctx context.Context) (RunResult, error) {
 	if err != nil {
 		return RunResult{}, err
 	}
-	res := RunResult{LogPath: r.LogPath}
+	return follow(ctx, "claude run", r.Exe, filepath.Clean(r.Dir), args, r.Env, r.LogPath, r.Timeout, r.Progress, false)
+}
 
-	if err := os.MkdirAll(filepath.Dir(r.LogPath), 0o700); err != nil {
-		return res, fmt.Errorf("claude run: log directory: %w", err)
+// follow runs one headless CLI and folds a stream-json transcript into a
+// RunResult. label prefixes errors. unmeasuredWithoutCost records the usage
+// as unmeasured when the result line has no total_cost_usd: the agent
+// command often reports tokens and omits the dollar cost, and an omitted
+// cost is not a free run.
+func follow(ctx context.Context, label, exe, dir string, args, env []string, logPath string, timeout time.Duration, progress func(), unmeasuredWithoutCost bool) (RunResult, error) {
+	res := RunResult{LogPath: logPath}
+
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+		return res, fmt.Errorf("%s: log directory: %w", label, err)
 	}
-	logf, err := os.OpenFile(r.LogPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	logf, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return res, fmt.Errorf("claude run: open the transcript: %w", err)
+		return res, fmt.Errorf("%s: open the transcript: %w", label, err)
 	}
 	defer logf.Close()
 
-	runCtx, cancel := context.WithTimeout(ctx, r.Timeout)
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, r.Exe, args...)
-	cmd.Dir = filepath.Clean(r.Dir)
-	cmd.Env = r.Env
+	cmd := exec.CommandContext(runCtx, exe, args...)
+	cmd.Dir = dir
+	cmd.Env = env
 	cmd.Stdin = nil // /dev/null: otherwise the CLI waits for input
 	cmd.WaitDelay = 5 * time.Second
 	ownProcessGroup(cmd)
@@ -250,7 +268,7 @@ func (r ClaudeRun) Run(ctx context.Context) (RunResult, error) {
 		return res, err
 	}
 	if err := cmd.Start(); err != nil {
-		return res, fmt.Errorf("claude run: start %s: %w", r.Exe, err)
+		return res, fmt.Errorf("%s: start %s: %w", label, exe, err)
 	}
 
 	var final *resultLine
@@ -260,8 +278,8 @@ func (r ClaudeRun) Run(ctx context.Context) (RunResult, error) {
 	sc.Buffer(make([]byte, 0, 64<<10), maxLineBytes)
 	for sc.Scan() {
 		line := sc.Bytes()
-		if r.Progress != nil {
-			r.Progress()
+		if progress != nil {
+			progress()
 		}
 		if logged+len(line)+1 <= maxLogBytes {
 			_, _ = logf.Write(append(append([]byte{}, line...), '\n'))
@@ -272,6 +290,12 @@ func (r ClaudeRun) Run(ctx context.Context) (RunResult, error) {
 		if bytes.Contains(line, []byte(`"type":"result"`)) {
 			var rl resultLine
 			if json.Unmarshal(line, &rl) == nil && rl.Type == "result" {
+				var cost struct {
+					Cost json.RawMessage `json:"total_cost_usd"`
+				}
+				if json.Unmarshal(line, &cost) == nil && len(cost.Cost) > 0 && string(cost.Cost) != "null" {
+					rl.hasCost = true
+				}
 				final = &rl
 			}
 		}
@@ -291,7 +315,7 @@ func (r ClaudeRun) Run(ctx context.Context) (RunResult, error) {
 	case ctx.Err() != nil:
 		res.Status, res.Error = api.RunCancelled, "the Run was cancelled"
 	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
-		res.Status, res.Error = api.RunFailed, fmt.Sprintf("timed out after %s", r.Timeout)
+		res.Status, res.Error = api.RunFailed, fmt.Sprintf("timed out after %s", timeout)
 	case scanErr != nil:
 		res.Status, res.Error = api.RunFailed, "unreadable output: "+clean(scanErr.Error())
 	case final == nil:
@@ -308,11 +332,13 @@ func (r ClaudeRun) Run(ctx context.Context) (RunResult, error) {
 		res.Turns, res.Subtype, res.TerminalReason = final.NumTurns, final.Subtype, final.TerminalReason
 		res.Denials = len(final.PermissionDenials)
 		if final.Usage != nil {
-			res.Usage = Usage{
-				TokensIn: final.Usage.InputTokens, TokensOut: final.Usage.OutputTokens,
-				TokensCache: final.Usage.CacheCreationTokens + final.Usage.CacheReadTokens,
-				USD:         final.TotalCostUSD, Measured: true,
+			in, out, cache := final.tokens()
+			measured := !unmeasuredWithoutCost || final.hasCost
+			usd := final.TotalCostUSD
+			if !measured {
+				usd = 0
 			}
+			res.Usage = Usage{TokensIn: in, TokensOut: out, TokensCache: cache, USD: usd, Measured: measured}
 		}
 		if res.Status == "" {
 			switch {
@@ -325,6 +351,22 @@ func (r ClaudeRun) Run(ctx context.Context) (RunResult, error) {
 		}
 	}
 	return res, nil
+}
+
+// tokens prefers the snake_case counts Claude prints. When those are all
+// zero, it uses the camelCase counts the agent command prints.
+func (r *resultLine) tokens() (in, out, cache int64) {
+	if r == nil || r.Usage == nil {
+		return 0, 0, 0
+	}
+	u := r.Usage
+	in, out = u.InputTokens, u.OutputTokens
+	cache = u.CacheCreationTokens + u.CacheReadTokens
+	if in == 0 && out == 0 && cache == 0 {
+		in, out = u.InputCamel, u.OutputCamel
+		cache = u.CacheReadCamel + u.CacheWriteCamel
+	}
+	return in, out, cache
 }
 
 func firstNonEmpty(s ...string) string {

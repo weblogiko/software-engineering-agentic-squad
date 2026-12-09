@@ -272,6 +272,10 @@ func TestStartRunDecisions(t *testing.T) {
 			setup: func(h *harness, sw string) { spend(h, sw, "o/r#7", 5.0) }, reason: api.ReasonBudgetExhausted},
 		{name: "budget left", cfg: func(c *api.ConfigBody) { c.BudgetDailyUSD = 5 },
 			setup: func(h *harness, sw string) { spend(h, sw, "o/r#7", 4.99) }},
+		{name: "budget blocked by unpriced usage", cfg: func(c *api.ConfigBody) { c.BudgetDailyUSD = 5 },
+			setup: func(h *harness, sw string) { unpriced(h, sw, "o/r#8") }, reason: api.ReasonBudgetExhausted},
+		{name: "unpriced usage does not block when there is no budget",
+			setup: func(h *harness, sw string) { unpriced(h, sw, "o/r#8") }},
 		{name: "no budget limit when zero", setup: func(h *harness, sw string) { spend(h, sw, "o/r#7", 1000) }},
 	}
 	for _, c := range cases {
@@ -324,6 +328,14 @@ func spend(h *harness, sw, ticket string, usd float64) {
 	_, out := h.startRun(sw, ticket)
 	if c, o := h.call("POST", "/runs/"+out["id"].(string)+"/finish", api.RunFinishRequest{Status: api.RunSucceeded, USDEstimated: usd, Measured: true}); c != 200 {
 		h.t.Fatalf("spend: %d %v", c, o)
+	}
+}
+
+func unpriced(h *harness, sw, ticket string) {
+	h.t.Helper()
+	_, out := h.startRun(sw, ticket)
+	if c, o := h.call("POST", "/runs/"+out["id"].(string)+"/finish", api.RunFinishRequest{Status: api.RunSucceeded, TokensIn: 10, TokensOut: 4, Measured: false}); c != 200 {
+		h.t.Fatalf("unpriced: %d %v", c, o)
 	}
 }
 

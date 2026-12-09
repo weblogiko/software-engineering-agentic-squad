@@ -124,7 +124,7 @@ func runInit(ctx context.Context, e *Env, args []string) error {
 	var f initFlags
 	fs := newFlagSet("init", e)
 	fs.BoolVar(&f.nonInteractive, "non-interactive", false, "never prompt; take every answer from flags and stdin (for scripts)")
-	fs.StringVar(&f.platforms, "platforms", "", "AI platforms to use, comma separated (claude, grok)")
+	fs.StringVar(&f.platforms, "platforms", "", "the one AI platform to use: claude or grok")
 	fs.StringVar(&f.claudePath, "claude-path", "", "absolute path of the claude CLI (default: look it up on PATH)")
 	fs.StringVar(&f.grokPath, "grok-path", "", "absolute path of the Grok launcher, the agent command")
 	fs.StringVar(&f.board, "board", "", "GitHub Project as owner/number, for example acme/1")
@@ -331,19 +331,18 @@ func checkFromFlags(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 		h.Schedule.IntervalMinutes = f.interval
 	}
 	if f.platforms != "" {
+		names := splitList(f.platforms)
+		if len(names) != 1 || !isKnownPlatform(names[0]) {
+			return usageErr("pick one AI platform: --platforms claude or --platforms grok")
+		}
 		for k := range h.Platforms {
 			pc := h.Platforms[k]
 			pc.Enabled = false
 			h.Platforms[k] = pc
 		}
-		for _, name := range splitList(f.platforms) {
-			if !isKnownPlatform(name) {
-				return usageErr("unknown platform %q (known: %s)", name, strings.Join(config.KnownPlatforms, ", "))
-			}
-			pc := h.Platforms[name]
-			pc.Enabled = true
-			h.Platforms[name] = pc
-		}
+		pc := h.Platforms[names[0]]
+		pc.Enabled = true
+		h.Platforms[names[0]] = pc
 	}
 	if f.claudePath != "" {
 		pc := h.Platforms["claude"]
@@ -415,8 +414,12 @@ func checkFromFlags(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 			}
 		}
 	}
-	if enabled == 0 {
-		return usageErr("enable at least one AI platform: --platforms claude,grok")
+	switch enabled {
+	case 0:
+		return usageErr("enable one AI platform: --platforms claude or --platforms grok")
+	case 1:
+	default:
+		return usageErr("the host config enables %s; pass --platforms with the one the Squad should use", strings.Join(h.EnabledPlatforms(), ", "))
 	}
 
 	if !f.replaceToken && !f.tokenStdin {

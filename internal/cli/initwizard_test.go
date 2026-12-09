@@ -45,7 +45,7 @@ func TestWizardFullRunGuidesEveryStepAndAppliesOnlyAfterConfirm(t *testing.T) {
 	for _, want := range []string{
 		"Welcome to the Software Engineering Agentic Squad setup",
 		"Step 1 of 7: Your AI tools", "Available providers: claude, grok",
-		"Which AI tools do you use? (claude, grok) [claude,grok]", "claude auth login",
+		"Which AI tool should the Squad use? (claude or grok)", "Name one. A Sweep launches that tool", "claude auth login",
 		"Step 2 of 7: Your GitHub token", "https://github.com/settings/tokens/new", "`repo` and `project`", "never given to an AI tool",
 		"Step 3 of 7: Your Project board", "https://github.com/orgs/acme/projects/3   ->  acme/3",
 		"Step 4 of 7: Repositories to watch", "never be able to", "merge them", "Repository (owner/name) [continue]",

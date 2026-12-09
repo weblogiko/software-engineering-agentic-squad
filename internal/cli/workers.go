@@ -35,23 +35,12 @@ var stackTools = map[string][]string{
 	"go": {"Bash(go test:*)", "Bash(go build:*)", "Bash(go vet:*)", "Bash(gofmt:*)"},
 }
 
-// buildWorkers returns what lets a Sweep review and revise PRs, or nil when
-// the claude platform is not set up.
+// buildWorkers returns what lets a Sweep launch Agent Runs, or nil when no
+// platform is set up. The launcher is the one platform squad init enabled.
 func buildWorkers(e *Env, p config.Paths, host config.Config, token secrets.Secret) (*runner.Workers, error) {
-	pc, ok := host.Platforms["claude"]
-	if !ok || !pc.Enabled {
-		return nil, nil
-	}
-	exe := pc.Path
-	if exe == "" {
-		look := e.LookPath
-		if look == nil {
-			return nil, nil
-		}
-		var err error
-		if exe, err = look("claude"); err != nil {
-			return nil, nil
-		}
+	exe, grok, err := workerExe(e, host)
+	if err != nil || exe == "" {
+		return nil, err
 	}
 	cache := e.CacheDir
 	if cache == "" {
@@ -82,48 +71,100 @@ func buildWorkers(e *Env, p config.Paths, host config.Config, token secrets.Secr
 	if err := secrets.EnsureDir(p.LogsDir); err != nil {
 		return nil, err
 	}
-	return &runner.Workers{PM: func(gh *github.Client) *runner.PM {
+	platformName := "claude"
+	if grok {
+		platformName = "grok"
+	}
+	tmpl := func() launchTmpl { return newLaunch(exe, grok, p, env) }
+	return &runner.Workers{Platform: platformName, PM: func(gh *github.Client) *runner.PM {
 		// The PM judges text; its tool set is a single Read in an empty directory.
-		pmRun := platform.ClaudeRun{
-			Exe: exe, MaxBudgetUSD: runBudgetUSD, Timeout: runTimeout,
-			DenyRead: p.ProtectedPaths(), Env: env,
-		}
-		return &runner.PM{GH: gh, Claude: pmRun, WorkRoot: filepath.Join(cache, "work"), LogDir: p.LogsDir}
+		run := tmpl()
+		return &runner.PM{GH: gh, Claude: run.claude, Grok: run.grok, WorkRoot: filepath.Join(cache, "work"), LogDir: p.LogsDir}
 	}, PO: func(gh *github.Client) *runner.ProductOwner {
 		// Like the PM, the Product Owner judges text: one Read, empty directory.
-		poRun := platform.ClaudeRun{
-			Exe: exe, MaxBudgetUSD: runBudgetUSD, Timeout: runTimeout,
-			DenyRead: p.ProtectedPaths(), Env: env,
-		}
-		return &runner.ProductOwner{GH: gh, Claude: poRun, WorkRoot: filepath.Join(cache, "work"), LogDir: p.LogsDir}
+		run := tmpl()
+		return &runner.ProductOwner{GH: gh, Claude: run.claude, Grok: run.grok, WorkRoot: filepath.Join(cache, "work"), LogDir: p.LogsDir}
 	}, Architect: func(repo string, gh *github.Client) (*runner.Architect, error) {
 		// Read-only checkout of the repo's default branch; the Run itself
 		// narrows the tools to Read, Glob and Grep.
 		safe := strings.ReplaceAll(repo, "/", "__")
 		git := &gitwork.Repo{Cache: filepath.Join(cache, "repos", safe+".git"), Remote: gitBase + "/" + repo + ".git", Token: token}
-		archRun := platform.ClaudeRun{
-			Exe: exe, MaxBudgetUSD: runBudgetUSD, Timeout: runTimeout,
-			DenyRead: p.ProtectedPaths(), Env: env,
-		}
-		return &runner.Architect{GH: gh, Git: git, Claude: archRun, WorkRoot: filepath.Join(cache, "work"), LogDir: p.LogsDir}, nil
+		run := tmpl()
+		return &runner.Architect{GH: gh, Git: git, Claude: run.claude, Grok: run.grok, WorkRoot: filepath.Join(cache, "work"), LogDir: p.LogsDir}, nil
 	}, For: func(repo, stack string, gh *github.Client) (*runner.Implementer, *runner.Reviewer, error) {
 		safe := strings.ReplaceAll(repo, "/", "__")
 		git := &gitwork.Repo{Cache: filepath.Join(cache, "repos", safe+".git"), Remote: gitBase + "/" + repo + ".git", Token: token}
-		tmpl := platform.ClaudeRun{
-			Exe: exe, MaxBudgetUSD: runBudgetUSD, Timeout: runTimeout,
-			DenyRead: p.ProtectedPaths(), Env: env,
-		}
-		impl := tmpl
-		impl.Tools = []string{"Read", "Edit", "Write", "Glob", "Grep"}
-		impl.Allowed = []string{"Read", "Edit", "Write", "Glob", "Grep"}
+		impl := tmpl()
+		tools := []string{"Read", "Edit", "Write", "Glob", "Grep"}
+		allowed := []string{"Read", "Edit", "Write", "Glob", "Grep"}
 		if extra := stackTools[stack]; len(extra) > 0 {
-			impl.Tools = append(impl.Tools, "Bash")
-			impl.Allowed = append(impl.Allowed, extra...)
+			tools = append(tools, "Bash")
+			allowed = append(allowed, extra...)
 		}
+		if impl.grok != nil {
+			impl.grok.Tools, impl.grok.Allowed = tools, allowed
+		} else {
+			impl.claude.Tools, impl.claude.Allowed = tools, allowed
+		}
+		review := tmpl()
 		work := filepath.Join(cache, "work")
-		return &runner.Implementer{GH: gh, Git: git, Claude: impl, WorkRoot: work, LogDir: p.LogsDir, Who: who},
-			&runner.Reviewer{GH: gh, Git: git, Claude: tmpl, WorkRoot: work, LogDir: p.LogsDir}, nil
+		return &runner.Implementer{GH: gh, Git: git, Claude: impl.claude, Grok: impl.grok, WorkRoot: work, LogDir: p.LogsDir, Who: who},
+			&runner.Reviewer{GH: gh, Git: git, Claude: review.claude, Grok: review.grok, WorkRoot: work, LogDir: p.LogsDir}, nil
 	}}, nil
+}
+
+// workerExe picks the CLI a Sweep launches: the single platform squad init
+// enabled. None means Agents stay off. More than one is a broken host config,
+// not a reason to prefer Claude or fall back to Grok.
+func workerExe(e *Env, host config.Config) (exe string, grok bool, err error) {
+	on := host.EnabledPlatforms()
+	switch len(on) {
+	case 0:
+		return "", false, nil
+	case 1:
+	default:
+		return "", false, fmt.Errorf("the host config enables more than one AI platform (%s); squad init selects one, and that is the one a Sweep launches", strings.Join(on, ", "))
+	}
+	name := on[0]
+	pc := host.Platforms[name]
+	switch name {
+	case "grok":
+		if pc.Path == "" || !filepath.IsAbs(pc.Path) {
+			return "", false, fmt.Errorf("platforms.grok.path must be the absolute path of the agent command")
+		}
+		return pc.Path, true, nil
+	case "claude":
+		exe = pc.Path
+		if exe == "" {
+			if e.LookPath == nil {
+				return "", false, nil
+			}
+			if exe, err = e.LookPath("claude"); err != nil {
+				return "", false, nil
+			}
+		}
+		return exe, false, nil
+	default:
+		return "", false, fmt.Errorf("platforms: %q is not a launcher this Sweep knows", name)
+	}
+}
+
+// launchTmpl is the Claude template or the agent-command template, never both.
+type launchTmpl struct {
+	claude platform.ClaudeRun
+	grok   *platform.GrokRun
+}
+
+func newLaunch(exe string, grok bool, p config.Paths, env []string) launchTmpl {
+	if grok {
+		return launchTmpl{grok: &platform.GrokRun{
+			Exe: exe, Timeout: runTimeout, DenyRead: p.ProtectedPaths(), Env: env,
+		}}
+	}
+	return launchTmpl{claude: platform.ClaudeRun{
+		Exe: exe, MaxBudgetUSD: runBudgetUSD, Timeout: runTimeout,
+		DenyRead: p.ProtectedPaths(), Env: env,
+	}}
 }
 
 // resolved is path with symlinks resolved, or path itself when it cannot be

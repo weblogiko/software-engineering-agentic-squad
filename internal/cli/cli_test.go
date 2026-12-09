@@ -50,7 +50,7 @@ func TestVersion(t *testing.T) {
 }
 
 func TestEveryDocumentedCommandIsRegistered(t *testing.T) {
-	for _, n := range []string{"init", "sweep", "hub", "user", "version"} {
+	for _, n := range []string{"init", "sweep", "hub", "user", "config", "version"} {
 		if _, ok := commands()[n]; !ok {
 			t.Errorf("missing command %s", n)
 		}

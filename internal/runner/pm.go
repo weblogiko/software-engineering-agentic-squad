@@ -48,6 +48,7 @@ const (
 type PM struct {
 	GH     *github.Client
 	Claude platform.ClaudeRun // launch template, as for Implementer
+	Grok   *platform.GrokRun  // set instead of Claude when the run uses the agent command
 	// WorkRoot holds the empty scratch directory each Run starts in; LogDir
 	// the transcripts. Neither may be inside Claude.DenyRead.
 	WorkRoot string
@@ -210,7 +211,7 @@ func (pm *PM) Card(ctx context.Context, job CardJob) (CardResult, error) {
 	run.Dir, run.Prompt, run.Schema = dir, prompt, cardSchema
 	run.Tools, run.Allowed = []string{"Read"}, []string{"Read"}
 	run.LogPath = filepath.Join(pm.LogDir, job.RunID+".jsonl")
-	res, err := run.Run(ctx)
+	res, err := launch(ctx, run, pm.Grok)
 	if err != nil {
 		return CardResult{}, err
 	}

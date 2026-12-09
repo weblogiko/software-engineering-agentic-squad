@@ -63,6 +63,8 @@ type Implementer struct {
 	// MaxBudgetUSD, DenyRead, Env, Timeout and Progress. Run fills in the
 	// rest.
 	Claude platform.ClaudeRun
+	// Grok is set instead of Claude when the run uses the agent command.
+	Grok *platform.GrokRun
 	// WorkRoot holds the worktrees and LogDir the transcripts. Neither may
 	// be inside Claude.DenyRead.
 	WorkRoot string
@@ -164,7 +166,7 @@ func (im *Implementer) Implement(ctx context.Context, job ImplementJob) (Impleme
 	run := im.Claude
 	run.Dir, run.Prompt = wt, prompt
 	run.LogPath = filepath.Join(im.LogDir, job.RunID+".jsonl")
-	res, err := run.Run(ctx)
+	res, err := launch(ctx, run, im.Grok)
 	if err != nil {
 		return ImplementResult{}, err
 	}

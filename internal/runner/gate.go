@@ -174,7 +174,7 @@ func (a *Architect) Gate(ctx context.Context, job GateJob) (GateResult, error) {
 	run.Tools = []string{"Read", "Glob", "Grep"}
 	run.Allowed = []string{"Read", "Glob", "Grep"}
 	run.LogPath = filepath.Join(a.LogDir, job.RunID+".jsonl")
-	res, err := run.Run(ctx)
+	res, err := launch(ctx, run, a.Grok)
 	if err != nil {
 		return GateResult{}, err
 	}

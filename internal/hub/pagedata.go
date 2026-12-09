@@ -241,9 +241,9 @@ type Costs struct {
 func (s *Store) costRows(label, order string, since int64) ([]CostRow, error) {
 	q := `SELECT ` + label + ` AS k, count(*),
 	COALESCE(sum(CASE WHEN r.status != 'running' AND COALESCE(u.measured, 0) = 0 THEN 1 ELSE 0 END), 0),
-	COALESCE(sum(CASE WHEN u.measured = 1 THEN u.tokens_in ELSE 0 END), 0),
-	COALESCE(sum(CASE WHEN u.measured = 1 THEN u.tokens_out ELSE 0 END), 0),
-	COALESCE(sum(CASE WHEN u.measured = 1 THEN u.tokens_cached ELSE 0 END), 0),
+	COALESCE(sum(u.tokens_in), 0),
+	COALESCE(sum(u.tokens_out), 0),
+	COALESCE(sum(u.tokens_cached), 0),
 	COALESCE(sum(u.usd_estimated), 0)
 	FROM runs r LEFT JOIN run_usage u ON u.run_id = r.id WHERE r.started_at >= ? GROUP BY k ORDER BY ` + order + ` LIMIT 100`
 	rows, err := s.db.Query(q, since)
@@ -263,9 +263,10 @@ func (s *Store) costRows(label, order string, since int64) ([]CostRow, error) {
 	return out, rows.Err()
 }
 
-// Costs reports usage per Agent and per UTC day over the last 14 days. Tokens
-// are summed over measured Runs only; finished Runs without measured usage
-// are counted in Unmeasured, never as zero spend.
+// Costs reports usage per Agent and per UTC day over the last 14 days. Token
+// columns add every finished Run that reported counts. Unmeasured counts
+// finished Runs whose platform reported no cost. That cost is unknown, so it
+// is left out of the USD columns rather than shown as zero.
 func (s *Store) Costs() (Costs, error) {
 	now := s.now().Unix()
 	dayStart := now - now%86400
