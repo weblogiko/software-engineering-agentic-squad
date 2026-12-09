@@ -25,3 +25,7 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # A prerelease and a stable tag can share one commit. Git's
+          # version sort then prefers the prerelease, so name the tag
+          # that started this run.
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
