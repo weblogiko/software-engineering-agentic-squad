@@ -582,14 +582,27 @@ func (f *Fake) graphql(w http.ResponseWriter, r *http.Request) {
 		}
 		var node any
 		if found != nil {
-			n := map[string]any{"id": found.ID, "number": found.Number, "title": found.Title, "closed": false, "field": nil}
+			nodes := []any{}
 			if !found.NoStatus {
-				n["field"] = map[string]any{"id": found.FieldID, "options": found.Options}
+				nodes = append(nodes, map[string]any{"id": found.FieldID, "name": "Status", "options": found.Options})
 			}
 			if found.RoleFieldID != "" {
-				n["roleField"] = map[string]any{"id": found.RoleFieldID, "options": found.RoleOptions}
+				nodes = append(nodes, map[string]any{"id": found.RoleFieldID, "name": "Role", "options": found.RoleOptions})
 			}
-			node = n
+			node = map[string]any{
+				"id": found.ID, "number": found.Number, "title": found.Title, "closed": false,
+				"fields": map[string]any{"nodes": nodes},
+			}
+			// field(name:) is NOT_FOUND when that field is absent, even though
+			// the Project itself was found. Listing fields does not do this.
+			if (strings.Contains(req.Query, `field(name: "Status")`) && found.NoStatus) ||
+				(strings.Contains(req.Query, `field(name: "Role")`) && found.RoleFieldID == "") {
+				jsonOut(w, 200, map[string]any{
+					"data":   map[string]any{"repositoryOwner": map[string]any{"login": owner, "projectV2": node}},
+					"errors": []any{map[string]any{"type": "NOT_FOUND", "message": "Could not resolve to a field with that name"}},
+				})
+				return
+			}
 		}
 		jsonOut(w, 200, map[string]any{"data": map[string]any{"repositoryOwner": map[string]any{"login": owner, "projectV2": node}}})
 	case strings.Contains(req.Query, "updateProjectV2Field"):
