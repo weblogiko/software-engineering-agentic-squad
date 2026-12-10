@@ -203,3 +203,40 @@ func TestWithRunStopsTheAgentWhenTheLeaseIsLost(t *testing.T) {
 		t.Fatalf("a Run that lost its lease was recorded %q", status)
 	}
 }
+
+func TestNoteNeedsHumanAnnouncesWhenNoAgentRuns(t *testing.T) {
+	var bodies []api.EventRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/events" {
+			http.NotFound(w, r)
+			return
+		}
+		var e api.EventRequest
+		if err := json.NewDecoder(r.Body).Decode(&e); err != nil {
+			t.Error(err)
+		}
+		bodies = append(bodies, e)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	hub, err := NewHubClient(srv.Listener.Addr().String(), secrets.New("s"), srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Sweep{Hub: hub, Out: io.Discard, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	cfg := api.ConfigBody{
+		Board: &api.BoardRef{Columns: map[string]string{"Needs Human": "Needs Human", "To Do": "To Do"}},
+		Repos: []api.RepoRef{{FullName: "acme/api"}},
+	}
+	items := []github.Item{
+		{Type: "ISSUE", State: "OPEN", Repo: "acme/api", Number: 1, Status: "Needs Human"},
+		{Type: "ISSUE", State: "OPEN", Repo: "acme/api", Number: 2, Status: "To Do"},
+	}
+	got := s.noteNeedsHuman(context.Background(), "sw", cfg, items, []string{"acme/api"})
+	if !got["acme/api#1"] || got["acme/api#2"] {
+		t.Fatalf("map: %v", got)
+	}
+	if len(bodies) != 1 || bodies[0].Kind != EventTicketNeedsHuman || bodies[0].Ticket != "acme/api#1" || bodies[0].SweepID != "sw" {
+		t.Fatalf("events: %+v", bodies)
+	}
+}

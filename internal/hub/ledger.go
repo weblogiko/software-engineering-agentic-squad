@@ -376,15 +376,15 @@ func (s *Store) StartRun(req api.RunStartRequest) (api.RunStartResponse, error) 
 		if busy > 0 {
 			return &Refusal{api.ReasonTicketBusy, "another Run holds this Ticket"}
 		}
-		// Failures since the last success, and since a Sweep last saw this Ticket
-		// in Needs Human. The cap's refusal says a human must look; that column
-		// is the human looking, so the next Run starts at attempt 1. The Sweep
-		// is what reports the column (AddEvent). The Hub does not read the
-		// Board, so a move no Sweep saw leaves the streak as it was.
+		// Failures since the last success, and since the last Run row a Sweep
+		// closed by seeing this Ticket in Needs Human. The boundary is a rowid,
+		// so a Run that starts in the same second still counts. The Sweep is
+		// what reports the column (AddEvent). The Hub does not read the Board,
+		// so a move no Sweep saw leaves the streak as it was.
 		var failures int
 		if err := tx.QueryRow(`SELECT count(*) FROM runs WHERE ticket = ? AND status IN ('failed', 'abandoned')
 			AND rowid > COALESCE((SELECT max(rowid) FROM runs WHERE ticket = ? AND status = 'succeeded'), 0)
-			AND started_at > COALESCE((SELECT cleared_at FROM retry_clears WHERE ticket = ?), 0)`,
+			AND rowid > COALESCE((SELECT after_rowid FROM retry_clears WHERE ticket = ?), 0)`,
 			req.Ticket, req.Ticket, req.Ticket).Scan(&failures); err != nil {
 			return err
 		}
@@ -573,29 +573,50 @@ func (s *Store) AddEvent(actor string, e api.EventRequest) error {
 		}
 	}
 	now := s.now().Unix()
-	if _, err := s.db.Exec(`INSERT INTO events(at, kind, actor, sweep_id, run_id, ticket, message, data) VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?)`,
-		now, e.Kind, actor, e.SweepID, e.RunID, e.Ticket, e.Message, string(data)); err != nil {
-		return err
-	}
-	if e.Kind == "ticket.needs-human" && e.Ticket != "" {
-		// The card is in the column the cap asked a human to use. Close the
-		// streak at this moment; a later failed Run counts again. Repeated
-		// announcements while the card stays there only move the mark forward.
-		if _, err := s.db.Exec(`INSERT INTO retry_clears(ticket, cleared_at) VALUES (?, ?)
-			ON CONFLICT(ticket) DO UPDATE SET cleared_at = excluded.cleared_at
-			WHERE excluded.cleared_at >= retry_clears.cleared_at`, e.Ticket, now); err != nil {
+	// The event and its retry clear commit together. A crash between the two
+	// used to leave the announcement stored and the streak open; the next
+	// Sweep would then have nothing new to report if the card had already left
+	// Needs Human.
+	return s.inTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO events(at, kind, actor, sweep_id, run_id, ticket, message, data) VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?)`,
+			now, e.Kind, actor, e.SweepID, e.RunID, e.Ticket, e.Message, string(data)); err != nil {
 			return err
 		}
-	}
-	if e.Kind == "pr.needs-human" || e.Kind == "ticket.needs-human" {
-		// The Runner repeats these on every Sweep for as long as a Ticket or PR
-		// waits for a person, so they would grow without bound. The Needs Human
-		// page only reads those newer than needsHumanKeep, so older ones go.
-		// retry_clears is the durable mark: pruning the event must not reopen
-		// the streak.
-		if _, err := s.db.Exec(`DELETE FROM events WHERE kind IN ('pr.needs-human', 'ticket.needs-human') AND at < ?`, now-int64(needsHumanKeep/time.Second)); err != nil {
-			return err
+		if e.Kind == "ticket.needs-human" && e.Ticket != "" {
+			// Runs from this Sweep and any Sweep that had already started. A
+			// report that arrives late, after a newer Sweep has failed, has a
+			// smaller boundary and the conflict clause leaves the mark where
+			// the newer report put it.
+			var boundary int64
+			if err := tx.QueryRow(`SELECT COALESCE(max(r.rowid), 0) FROM runs r
+				WHERE r.ticket = ?
+				AND (
+					? = ''
+					OR r.sweep_id IN (
+						SELECT id FROM sweeps
+						WHERE started_at <= (SELECT started_at FROM sweeps WHERE id = ?)
+					)
+				)`, e.Ticket, e.SweepID, e.SweepID).Scan(&boundary); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO retry_clears(ticket, cleared_at, after_rowid) VALUES (?, ?, ?)
+				ON CONFLICT(ticket) DO UPDATE SET
+					cleared_at = excluded.cleared_at,
+					after_rowid = excluded.after_rowid
+				WHERE excluded.after_rowid >= retry_clears.after_rowid`, e.Ticket, now, boundary); err != nil {
+				return err
+			}
 		}
-	}
-	return nil
+		if e.Kind == "pr.needs-human" || e.Kind == "ticket.needs-human" {
+			// The Runner repeats these on every Sweep for as long as a Ticket or PR
+			// waits for a person, so they would grow without bound. The Needs Human
+			// page only reads those newer than needsHumanKeep, so older ones go.
+			// retry_clears is the durable mark: pruning the event must not reopen
+			// the streak.
+			if _, err := tx.Exec(`DELETE FROM events WHERE kind IN ('pr.needs-human', 'ticket.needs-human') AND at < ?`, now-int64(needsHumanKeep/time.Second)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

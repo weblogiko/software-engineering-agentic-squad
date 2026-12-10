@@ -163,6 +163,10 @@ func (s *Sweep) Run(ctx context.Context) (Result, error) {
 		res.Work = &ws
 		s.say("Worked on %d squad PR(s): %d review(s), %d revision(s), %d waiting, %d need a human, %d refused, %d failed, %d Architect gate(s); started %d Agent(s) on Board Tickets.",
 			ws.Looked, ws.Reviews, ws.Revisions, ws.Waiting, ws.NeedsHuman, ws.Refused, ws.Failed, ws.Gates, ws.Dispatched)
+	} else {
+		// work announces these when Agents run. A fetched Board with no
+		// Agents still has to close the failure streak.
+		s.noteNeedsHuman(ctx, start.ID, cfg, items, activeRepos)
 	}
 	return res, nil
 }
