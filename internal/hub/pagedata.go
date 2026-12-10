@@ -134,6 +134,7 @@ func (s *Store) NeedsHuman() ([]NeedsHumanItem, error) {
 			(SELECT x.error FROM runs x WHERE x.ticket = r.ticket AND x.status IN ('failed', 'abandoned') ORDER BY x.rowid DESC LIMIT 1)
 		FROM runs r
 		WHERE r.status IN ('failed', 'abandoned')
+		  AND r.agent != 'pm'
 		  AND r.rowid > COALESCE((SELECT max(s.rowid) FROM runs s WHERE s.ticket = r.ticket AND s.status = 'succeeded'), 0)
 		  AND NOT EXISTS (SELECT 1 FROM runs b WHERE b.ticket = r.ticket AND b.status = 'running')
 		GROUP BY r.ticket HAVING count(*) >= ? AND max(r.started_at) >= ? ORDER BY max(r.started_at) DESC, r.ticket LIMIT ?`,

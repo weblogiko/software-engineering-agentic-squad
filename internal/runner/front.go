@@ -268,6 +268,17 @@ func (s *Sweep) dispatchPM(ctx context.Context, sweepID string, gh *github.Clien
 		}
 		return res.Run.Finish(), res.Decision, nil
 	})
+	// A failed Card Run leaves To Do. The retry cap does not apply to the PM,
+	// so the Board is what stops the next Sweep: Needs Human, with the error
+	// and the end of the transcript on the Ticket. A cancelled Sweep does
+	// not: the card stays in To Do and is read again. A run that already
+	// moved the card still gets the failure comment, so a split that reached
+	// Needs Human without its own comment is not silent.
+	if status == api.RunFailed {
+		if s.handoffFailedPM(ctx, gh, board, cfg, e.Ticket, itemID, job.RunID, res) {
+			res.NeedsHuman = true
+		}
+	}
 	s.ticketNeedsHuman(ctx, sweepID, e.Ticket, res.NeedsHuman)
 	s.count(status, stop, started, sum)
 }

@@ -13,7 +13,7 @@ This is a checklist for a first real run of the PM, Product Owner, Architect, Im
 
 | Step | You do | Next Sweep does | You should see |
 | --- | --- | --- | --- |
-| 1 | Add an issue to the Board in **To Do** (you must own it, or be an organisation member or a collaborator: a stranger's issue is left alone, and stays alone). | PM Card Run | One of: a comment with acceptance criteria and the card in **Refining**; child issues linked as sub-issues, children in Refining with a Role, the parent in Planned (or In Progress); or a question and the card in **Needs Human**. |
+| 1 | Add an issue to the Board in **To Do** (you must own it, or be an organisation member or a collaborator: a stranger's issue is left alone, and stays alone). | PM Card Run. A card still in **To Do** is read on every Sweep; earlier PM failures do not stop it. | One of: a comment with acceptance criteria and the card in **Refining**; child issues linked as sub-issues, children in Refining with a Role, the parent in Planned (or In Progress); a question and the card in **Needs Human**; or, when the run fails, the error and the end of the transcript on the issue and the card in **Needs Human**. |
 | 2 | Reply to a question or review the criteria. A human comment wakes the Ticket again. | Product Owner Run on Refining cards | Questions, criteria, or a hand-off to the Architect (Role changes to Architect, then back to PO). |
 | 3 | Move the card to **Ready** yourself. Agents never do. | Implementation Run | A `squad/...` branch and a PR; the card moves to **In Review**. |
 | 4 | Nothing. | Reviewer Run on the PR | A verdict comment with a trail header. |

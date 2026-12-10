@@ -374,6 +374,32 @@ func TestRetryCapAttemptsAndReset(t *testing.T) {
 	}
 }
 
+func TestPMReadsPastTheRetryCap(t *testing.T) {
+	h := newHarness(t)
+	h.configure(func(c *api.ConfigBody) {
+		c.RetryLimit = 1
+		c.EnabledAgents = append(c.EnabledAgents, "pm")
+	})
+	sw := h.sweep()
+	failN(h, sw, "o/r#1", 1)
+	if code, out := h.startRun(sw, "o/r#1"); code != 409 || out["reason"] != api.ReasonRetryCap {
+		t.Fatalf("implementation stays capped: %d %v", code, out)
+	}
+	pm := runReq(sw, "o/r#1")
+	pm.Agent = "pm"
+	code, out := h.call("POST", "/runs", pm)
+	if code != 201 {
+		t.Fatalf("PM must read the Ticket with no retry cap: %d %v", code, out)
+	}
+	if c, o := h.call("POST", "/runs/"+out["id"].(string)+"/finish", api.RunFinishRequest{Status: api.RunFailed, Error: "sandbox"}); c != 200 {
+		t.Fatalf("finish PM: %d %v", c, o)
+	}
+	// A failed PM run still does not cap the next PM read.
+	if code, out = h.call("POST", "/runs", pm); code != 201 {
+		t.Fatalf("second PM read: %d %v", code, out)
+	}
+}
+
 func TestCancelledRunsDoNotCountAsFailures(t *testing.T) {
 	h := newHarness(t)
 	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 1 })
