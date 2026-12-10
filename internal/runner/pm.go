@@ -185,11 +185,11 @@ func (j CardJob) validate() error {
 // Card runs the PM on one Ticket and applies its decision.
 func (pm *PM) Card(ctx context.Context, job CardJob) (CardResult, error) {
 	if err := job.validate(); err != nil {
-		return CardResult{}, err
+		return failedCard(err)
 	}
 	dir := filepath.Join(pm.WorkRoot, job.RunID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return CardResult{}, err
+		return failedCard(err)
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 
@@ -197,13 +197,13 @@ func (pm *PM) Card(ctx context.Context, job CardJob) (CardResult, error) {
 	// the split after the tokens were spent.
 	board, err := pm.GH.EnsureRoleField(ctx, job.Board)
 	if err != nil {
-		return CardResult{}, err
+		return failedCard(err)
 	}
 	job.Board = board
 
 	prompt, err := CardPrompt(job)
 	if err != nil {
-		return CardResult{}, err
+		return failedCard(err)
 	}
 	run := pm.Claude
 	// Nothing to read in an empty directory: the PM judges the Ticket text and
@@ -233,10 +233,19 @@ func (pm *PM) Card(ctx context.Context, job CardJob) (CardResult, error) {
 	}
 	out.Decision = d.Decision
 	if err := pm.apply(ctx, job, d, &out); err != nil {
+		if out.Detail == "" {
+			out.Detail = err.Error()
+		}
 		return out, err
 	}
 	out.Outcome = Carded
 	return out, nil
+}
+
+// failedCard keeps the cause on the result. A handoff comment reads Detail,
+// and an empty result would hide why the run never started.
+func failedCard(err error) (CardResult, error) {
+	return CardResult{Outcome: CardFailed, Detail: err.Error()}, err
 }
 
 // stageColumn is the column a Stage maps to, or "" when the Board has none.

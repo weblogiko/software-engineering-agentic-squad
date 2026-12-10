@@ -16,12 +16,20 @@ import (
 // startup refusal and the last model lines land.
 const pmLogExcerpt = 4000
 
-// handoffFailedPM moves a card the PM could not finish to Needs Human and
-// comments the error plus the end of the transcript. moved is true only when
-// the card is now in Needs Human. The comment is posted either way, so a move
-// that fails still leaves the error on the Ticket. The comment's kind is not
-// one that waits for a reply: if the card stays in To Do, the next Sweep
-// reads it.
+// Where a failed PM run left the card.
+const (
+	pmLeftInToDo = iota // the move did not happen; the next Sweep reads it
+	pmNowNeedsHuman
+	pmAlreadyNeedsHuman // an earlier step of this run put it there
+	pmLeftByHuman       // someone moved it off To Do while the run went on
+)
+
+// handoffFailedPM comments the error and the end of the transcript, and moves
+// a card that is still in To Do to Needs Human. It reports true only when the
+// card is in Needs Human and the comment was posted. A comment that fails
+// after the move puts the card back in To Do, so the next Sweep reads it
+// again instead of leaving a silent Needs Human card. The comment's kind does
+// not wait for a reply.
 func (s *Sweep) handoffFailedPM(ctx context.Context, gh *github.Client, board *github.Project, cfg api.ConfigBody, ticket, itemID, runID string, res CardResult) bool {
 	wctx, cancel := bestEffortCtx(ctx)
 	defer cancel()
@@ -34,43 +42,93 @@ func (s *Sweep) handoffFailedPM(ctx context.Context, gh *github.Client, board *g
 	if rerr != nil && s.Log != nil {
 		s.Log.Warn("pm transcript", "err", rerr)
 	}
-	moved := s.moveToNeedsHuman(wctx, gh, board, cfg, itemID)
-	body := pmFailureComment(runID, pmFailureError(res), res.Run.LogPath, excerpt, moved)
+	where := s.moveToNeedsHuman(wctx, gh, board, cfg, itemID)
+	body := pmFailureComment(runID, pmFailureError(res), res.Run.LogPath, excerpt, where)
 	if err := gh.Comment(wctx, repo, num, body); err != nil {
 		if s.Log != nil {
 			s.Log.Warn("pm failure comment", "err", err)
 		}
 		s.say("  [warn] %s: could not comment on the PM failure", ticket)
+		if where == pmNowNeedsHuman {
+			s.moveBackToDo(wctx, gh, board, cfg, itemID)
+		}
+		return false
 	}
-	return moved
+	return where == pmNowNeedsHuman || where == pmAlreadyNeedsHuman
 }
 
-func (s *Sweep) moveToNeedsHuman(ctx context.Context, gh *github.Client, board *github.Project, cfg api.ConfigBody, itemID string) bool {
+// moveToNeedsHuman moves the card only when it is still in To Do. A human may
+// have moved it while the PM ran; that newer column stands. A card this run
+// already put in Needs Human is left there.
+func (s *Sweep) moveToNeedsHuman(ctx context.Context, gh *github.Client, board *github.Project, cfg api.ConfigBody, itemID string) int {
 	if board == nil || cfg.Board == nil || itemID == "" {
-		return false
+		return pmLeftInToDo
 	}
 	col := cfg.Board.Columns["Needs Human"]
+	todo := cfg.Board.Columns["To Do"]
 	if col == "" {
 		s.say("  [warn] could not move the card to Needs Human: the Board has no such column")
-		return false
+		return pmLeftInToDo
+	}
+	items, err := s.boardNow(ctx, gh, board)
+	if err != nil {
+		if s.Log != nil {
+			s.Log.Warn("move card", "stage", "Needs Human", "err", err)
+		}
+		s.say("  [warn] could not move the card to Needs Human")
+		return pmLeftInToDo
+	}
+	status, found := "", false
+	for _, it := range items {
+		if it.ID == itemID {
+			status, found = it.Status, true
+		}
+	}
+	switch {
+	case found && status == col:
+		return pmAlreadyNeedsHuman
+	case !found || status != todo:
+		s.say("  [warn] left the card where it is: it is no longer in To Do")
+		return pmLeftByHuman
 	}
 	if err := gh.MoveItem(ctx, *board, itemID, col); err != nil {
 		if s.Log != nil {
 			s.Log.Warn("move card", "stage", "Needs Human", "err", err)
 		}
 		s.say("  [warn] could not move the card to Needs Human")
-		return false
+		return pmLeftInToDo
 	}
-	return true
+	s.snap.ok = false
+	return pmNowNeedsHuman
+}
+
+// moveBackToDo undoes a Needs Human move whose comment did not post, so the
+// next Sweep still reads the card.
+func (s *Sweep) moveBackToDo(ctx context.Context, gh *github.Client, board *github.Project, cfg api.ConfigBody, itemID string) {
+	todo := ""
+	if cfg.Board != nil {
+		todo = cfg.Board.Columns["To Do"]
+	}
+	if board == nil || todo == "" || itemID == "" {
+		return
+	}
+	if err := gh.MoveItem(ctx, *board, itemID, todo); err != nil {
+		if s.Log != nil {
+			s.Log.Warn("move card", "stage", "To Do", "err", err)
+		}
+		s.say("  [warn] could not move the card back to To Do")
+		return
+	}
+	s.snap.ok = false
 }
 
 func pmFailureError(res CardResult) string {
 	return firstNonEmpty(res.Detail, firstNonEmpty(res.Run.Error, "the PM run failed"))
 }
 
-// pmFailureComment is the issue comment for a PM run that failed. moved
-// reports whether the card is now in Needs Human.
-func pmFailureComment(runID, errText, logPath, excerpt string, moved bool) string {
+// pmFailureComment is the issue comment for a PM run that failed. where
+// reports what happened to the card.
+func pmFailureComment(runID, errText, logPath, excerpt string, where int) string {
 	var b strings.Builder
 	b.WriteString("<!-- squad:v1 agent=pm kind=run-failed")
 	if safeID(runID) {
@@ -78,9 +136,12 @@ func pmFailureComment(runID, errText, logPath, excerpt string, moved bool) strin
 	}
 	b.WriteString(" -->\n\n")
 	b.WriteString("**PM:** This run failed, so a human needs to look at it.\n\n")
-	if moved {
+	switch where {
+	case pmNowNeedsHuman, pmAlreadyNeedsHuman:
 		b.WriteString("The card is now in Needs Human. Move it back to To Do when it should be read again.\n\n")
-	} else {
+	case pmLeftByHuman:
+		b.WriteString("The card was moved off To Do while this run went on, so it was left where it is.\n\n")
+	default:
 		b.WriteString("The card could not be moved to Needs Human, so it stays in To Do and the next Sweep will read it again.\n\n")
 	}
 	b.WriteString("**Error:** " + boundText(errText, 2000) + "\n")

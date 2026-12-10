@@ -154,6 +154,30 @@ func TestNeedsHumanListsRetryCapTickets(t *testing.T) {
 	noRawHTML(t, body)
 }
 
+func TestNeedsHumanDoesNotListPMFailuresAsTheRetryCap(t *testing.T) {
+	u := newUIHarness(t)
+	u.configure(func(c *api.ConfigBody) {
+		c.RetryLimit = 1
+		c.EnabledAgents = append(c.EnabledAgents, "pm")
+	})
+	sw := u.sweep()
+	failN(u.harness, sw, "T-impl", 1)
+	pm := runReq(sw, "T-pm")
+	pm.Agent = "pm"
+	code, out := u.call("POST", "/runs", pm)
+	if code != 201 {
+		t.Fatal(code, out)
+	}
+	u.call("POST", "/runs/"+out["id"].(string)+"/finish", api.RunFinishRequest{Status: api.RunFailed, Error: "sandbox"})
+	body := u.page("/", u.view)
+	if !strings.Contains(body, "T-impl") || !strings.Contains(body, "Retry cap reached") {
+		t.Fatalf("implementation cap missing: %s", body)
+	}
+	if strings.Contains(body, "T-pm") {
+		t.Fatalf("a PM failure was listed as the retry cap: %s", body)
+	}
+}
+
 func TestActivityShowsRunsAndPaginatesWithinBounds(t *testing.T) {
 	u := newUIHarness(t)
 	sw := u.sweep()
