@@ -19,7 +19,7 @@ func pmWorld(t *testing.T, pmAnswer string) (*world, string) {
 	root, _ := filepath.EvalSymlinks(t.TempDir())
 	exe := filepath.Join(root, "claude")
 	calls := filepath.Join(root, "calls")
-	script := "#!/bin/sh\necho x >> '" + calls + "'\ncase \"$2\" in\n*\"product manager\"*)\n  echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\",\"total_cost_usd\":0.01,\"usage\":{\"input_tokens\":1,\"output_tokens\":2},\"structured_output\":" + pmAnswer + "}'\n  ;;\n*) exit 1 ;;\nesac\n"
+	script := "#!/bin/sh\n" + cliVersionLine + "echo x >> '" + calls + "'\ncase \"$2\" in\n*\"product manager\"*)\n  echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\",\"total_cost_usd\":0.01,\"usage\":{\"input_tokens\":1,\"output_tokens\":2},\"structured_output\":" + pmAnswer + "}'\n  ;;\n*) exit 1 ;;\nesac\n"
 	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

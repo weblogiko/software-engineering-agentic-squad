@@ -172,7 +172,10 @@ func TestWizardOffersToAcceptUnverifiableProtection(t *testing.T) {
 func TestWizardHelpsWhenAnAIToolIsNotLoggedIn(t *testing.T) {
 	w := newInitWorld(t)
 	loggedIn := false
-	w.env.Exec = func(context.Context, string, []string, []string) ([]byte, int, error) {
+	w.env.Exec = func(_ context.Context, _ string, args []string, _ []string) ([]byte, int, error) {
+		if strings.Join(args, " ") == "--version" {
+			return []byte("2.1.233 (Claude Code)\n"), 0, nil
+		}
 		if loggedIn {
 			return []byte(`{"loggedIn":true,"authMethod":"claude.ai"}`), 0, nil
 		}
@@ -215,7 +218,7 @@ func TestWizardAsksForTheGrokPath(t *testing.T) {
 		ran = append(ran, path+" "+strings.Join(args, " "))
 		switch strings.Join(args, " ") {
 		case "--version":
-			return []byte("grok 2.0.13\n"), 0, nil
+			return []byte("grok 2.0.15\n"), 0, nil
 		case "status --format json":
 			return []byte(`{"isAuthenticated":true}`), 0, nil
 		}
@@ -308,7 +311,7 @@ func TestWizardAcceptsATildePathWhenNothingIsInstalled(t *testing.T) {
 		switch strings.Join(args, " ") {
 		case "--version":
 			if path == real {
-				return []byte("grok 2.0.13\n"), 0, nil
+				return []byte("grok 2.0.15\n"), 0, nil
 			}
 			return []byte("2026.12.04-3564be9\n"), 0, nil
 		case "status --format json":
@@ -333,7 +336,7 @@ func TestWizardAcceptsAPathTypedAfterAFailedCheck(t *testing.T) {
 		switch strings.Join(args, " ") {
 		case "--version":
 			if path == good {
-				return []byte("grok 2.0.13\n"), 0, nil
+				return []byte("grok 2.0.15\n"), 0, nil
 			}
 			return []byte("2026.12.04-3564be9\n"), 0, nil
 		case "status --format json":
@@ -369,7 +372,7 @@ func TestWizardUsesTheGrokLauncherItFinds(t *testing.T) {
 		switch strings.Join(args, " ") {
 		case "--version":
 			if path == real {
-				return []byte("grok 2.0.13 (c886b8920efa)\n"), 0, nil
+				return []byte("grok 2.0.15 (c886b8920efa)\n"), 0, nil
 			}
 			return []byte("2026.12.04-3564be9\n"), 0, nil
 		case "status --format json":

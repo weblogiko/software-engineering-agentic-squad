@@ -9,3 +9,9 @@ Branch protection and scoped tokens (ADR 0002) do not stop a prompt-injected Tic
 - The scrubbed environment must keep `USER` on macOS (Claude's keychain login) and must drop `ANTHROPIC_API_KEY`, `CURSOR_API_KEY` and `GROK_BUILD_API_KEY` unless the user chose API-key mode.
 - The executable path of each CLI is host config; a bare `cursor-agent` on `PATH` may be Grok.
 - Linux and Raspberry Pi behaviour is unverified and deferred to a later version.
+
+## Amendment (CLI versions, 2026-12-10)
+
+- Claude Code 2.1.337 is launched with `--restricted`. That is the strong macOS setup from the M1a spike.
+- Claude Code 2.1.233 rejects `--restricted`. The run still passes the sandbox deny-read settings and does not pass `--add-dir`. File tools stay in the working directory. Pre-flight reports that build as partial on macOS.
+- Grok 2.0.15 is the launcher implementation. Cursor-managed inference rejects `--json-schema`; the run retries once without that flag. Another Grok version fails pre-flight.

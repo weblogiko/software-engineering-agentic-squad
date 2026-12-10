@@ -30,12 +30,11 @@ const (
 // retry keeps counting against the same cap; tests lower it to prove that.
 var maxLogBytes = 64 << 20
 
-// ClaudeRun is one headless Claude Run, launched the way ADR 0006 (as amended
-// by the M1a spike) prescribes: file tools confined to the worktree
-// (--restricted), the OS sandbox on with a deny-read list, nothing prompted,
-// no user settings, and a hard spend cap. Every field is host-controlled;
-// Prompt is the only one that carries untrusted text, and it is passed as one
-// argument, never through a shell.
+// ClaudeRun is one headless Claude Run: the OS sandbox on with a deny-read
+// list, nothing prompted, no user settings, and a hard spend cap. The command
+// line is chosen from `claude --version` (see argsFor). Every field is
+// host-controlled; Prompt is the only one that carries untrusted text, and it
+// is passed as one argument, never through a shell.
 type ClaudeRun struct {
 	Exe    string // absolute path of the claude CLI
 	Dir    string // the Run's git worktree; must be outside DenyRead
@@ -121,12 +120,40 @@ func within(path, dir string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// Args is the command line, without the executable. It is exported so tests
-// and pre-flight can show exactly what a Run will do.
-func (r ClaudeRun) Args() ([]string, error) {
+// argsFor is the command line for a `claude --version` line, without the
+// executable. An unknown version is refused: its flags have not been checked.
+func (r ClaudeRun) argsFor(versionLine string) ([]string, error) {
 	if err := r.validate(); err != nil {
 		return nil, err
 	}
+	v, err := parseClaudeVersion(versionLine)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case v.String() == "2.1.233":
+		return r.claudeV2_1_233()
+	case v.String() == "2.1.337":
+		return r.claudeV2_1_337()
+	default:
+		return nil, fmt.Errorf("claude run: no implementation for CLI %s; known versions are 2.1.233 and 2.1.337", v)
+	}
+}
+
+// claudeV2_1_233 is Claude Code 2.1.233. That build rejects --restricted.
+// File tools stay inside the working directory without the flag, and --add-dir
+// is how a run would open another directory. These runs do not pass it.
+func (r ClaudeRun) claudeV2_1_233() ([]string, error) {
+	return r.claudeArgs(false)
+}
+
+// claudeV2_1_337 is Claude Code 2.1.337, the build checked in the M1a spike.
+// --restricted confines the file tools to the working directories.
+func (r ClaudeRun) claudeV2_1_337() ([]string, error) {
+	return r.claudeArgs(true)
+}
+
+func (r ClaudeRun) claudeArgs(restricted bool) ([]string, error) {
 	deny := append([]string{"~/.ssh"}, r.DenyRead...)
 	settings, err := json.Marshal(map[string]any{"sandbox": map[string]any{
 		"enabled":                  true,
@@ -141,14 +168,18 @@ func (r ClaudeRun) Args() ([]string, error) {
 	args := []string{
 		"-p", r.Prompt,
 		"--output-format", "stream-json", "--verbose",
-		"--restricted",
+	}
+	if restricted {
+		args = append(args, "--restricted")
+	}
+	args = append(args,
 		"--tools", strings.Join(r.Tools, ","),
 		"--permission-mode", "dontAsk",
 		"--setting-sources", "",
 		"--no-session-persistence",
 		"--settings", string(settings),
 		"--max-budget-usd", strconv.FormatFloat(r.MaxBudgetUSD, 'f', -1, 64),
-	}
+	)
 	if len(r.Allowed) > 0 {
 		args = append(args, "--allowedTools", strings.Join(r.Allowed, ","))
 	}
@@ -190,7 +221,7 @@ type RunResult struct {
 	// stdoutBytes is how much this attempt wrote to stdout. A sandbox retry
 	// is only safe when it is zero: any output means the agent may already
 	// have acted. It is not part of the Hub finish request.
-	stdoutBytes    int
+	stdoutBytes int
 }
 
 // Finish builds the Hub's finish request.
@@ -235,11 +266,36 @@ type resultLine struct {
 // outcome. A Run that fails, times out or is cancelled still returns a
 // result (with Status failed or cancelled); an error means it could not start.
 func (r ClaudeRun) Run(ctx context.Context) (RunResult, error) {
-	args, err := r.Args()
+	if err := r.validate(); err != nil {
+		return RunResult{}, err
+	}
+	started := time.Now()
+	line, err := execVersion(ctx, "claude run", r.Exe, r.Env, r.Timeout)
+	if err != nil {
+		return probeErr(ctx, r.Timeout, started, err)
+	}
+	args, err := r.argsFor(line)
 	if err != nil {
 		return RunResult{}, err
 	}
-	return follow(ctx, "claude run", r.Exe, filepath.Clean(r.Dir), args, r.Env, r.LogPath, r.Timeout, r.Progress, false, false, followLog{})
+	remain := r.Timeout - time.Since(started)
+	if remain <= 0 {
+		return RunResult{Status: api.RunFailed, Error: fmt.Sprintf("timed out after %s", r.Timeout)}, nil
+	}
+	return follow(ctx, "claude run", r.Exe, filepath.Clean(r.Dir), args, r.Env, r.LogPath, remain, r.Progress, false, false, followLog{})
+}
+
+// probeErr is the version probe's failure. Cancellation is a cancelled Run,
+// the same outcome as cancelling during the agent. Using up the Run's timeout
+// is a failed Run. Any other probe error means the Run could not start.
+func probeErr(ctx context.Context, timeout time.Duration, started time.Time, err error) (RunResult, error) {
+	if ctx.Err() != nil {
+		return RunResult{Status: api.RunCancelled, Error: "the Run was cancelled"}, nil
+	}
+	if time.Since(started) >= timeout {
+		return RunResult{Status: api.RunFailed, Error: fmt.Sprintf("timed out after %s", timeout)}, nil
+	}
+	return RunResult{}, err
 }
 
 // followLog is transcript bytes already stored for this Run. A sandbox retry

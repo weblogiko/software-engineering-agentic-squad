@@ -102,7 +102,7 @@ func TestFailedPMRunLeavesACardAHumanMoved(t *testing.T) {
 
 func TestDispatchPMHandsAFailedRunToNeedsHuman(t *testing.T) {
 	r := newPMRig(t, `{"decision":"refine","summary":"- x"}`)
-	if err := os.WriteFile(r.pm.Claude.Exe, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+	if err := os.WriteFile(r.pm.Claude.Exe, []byte("#!/bin/sh\n"+answerCLIVersion+"exit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	s, _ := fakeHub(t, func() (int, api.ErrorBody) { return 200, api.ErrorBody{} }, 200)

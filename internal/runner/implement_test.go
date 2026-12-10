@@ -64,7 +64,7 @@ func newRig(t *testing.T, body string) *rig {
 	rec := filepath.Join(root, "rec")
 	os.Mkdir(rec, 0o700)
 	exe := filepath.Join(root, "claude")
-	script := "#!/bin/sh\npwd > '" + rec + "/pwd'\nprintf '%s' \"$2\" > '" + rec + "/prompt'\n" + body
+	script := "#!/bin/sh\n" + answerCLIVersion + "pwd > '" + rec + "/pwd'\nprintf '%s' \"$2\" > '" + rec + "/prompt'\n" + body
 	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -242,10 +242,14 @@ func commitMovesHead(t *testing.T) string {
 	return quoteSh(gitBin(t)) + " -c user.name=t -c user.email=t@t commit -q --allow-empty -m moved || exit 1\n"
 }
 
+// answerCLIVersion exits on `exe --version` before a fake records a run.
+// Unset SQUAD_CLI_VERSION reports Claude Code 2.1.233.
+const answerCLIVersion = "if [ \"$1\" = --version ]; then printf '%s\\n' \"${SQUAD_CLI_VERSION:-2.1.233 (Claude Code)}\"; exit 0; fi\n"
+
 func scriptAt(t *testing.T, dir, name, body string) string {
 	t.Helper()
 	p := filepath.Join(dir, name)
-	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+answerCLIVersion+body), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return p

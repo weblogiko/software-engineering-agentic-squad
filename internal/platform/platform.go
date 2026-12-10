@@ -106,7 +106,36 @@ func Claude(ctx context.Context, run Exec, lookPath func(string) (string, error)
 		check.Detail += "; the login expires " + t.Format("2006-01-02")
 	}
 	checks = append(checks, check)
-	return append(checks, strengthCheck("claude", runtime.GOOS))
+	out, code, err = run(ctx, path, []string{"--version"}, env)
+	line := cliVersionLine(out)
+	v, perr := parseClaudeVersion(line)
+	switch {
+	case err != nil || code != 0 || perr != nil:
+		detail := "could not read the CLI version"
+		if perr != nil {
+			detail = perr.Error()
+		} else if err != nil {
+			detail = "could not run " + path + ": " + short(err.Error())
+		}
+		return append(checks, api.Check{Name: "claude: CLI", Status: api.CheckFail, Detail: clean(detail)})
+	case !supportedClaude(v):
+		return append(checks, api.Check{Name: "claude: CLI", Status: api.CheckFail, Detail: clean(fmt.Sprintf("no implementation for CLI %s; known versions are 2.1.233 and 2.1.337", v))})
+	}
+	checks = append(checks, api.Check{Name: "claude: CLI", Status: api.CheckOK, Detail: line})
+	return append(checks, claudeStrengthCheck(v.String(), runtime.GOOS))
+}
+
+// claudeStrengthCheck is the sandbox claim for the Claude version preflight
+// just read. 2.1.337 is the M1a spike. 2.1.233 rejects --restricted.
+func claudeStrengthCheck(version, goos string) api.Check {
+	if goos != "darwin" || version == "2.1.337" {
+		return strengthCheck("claude", goos)
+	}
+	return api.Check{
+		Name:   "claude: sandbox strength",
+		Status: api.CheckWarn,
+		Detail: Partial + ": macOS Seatbelt and a sandbox deny-read list. Claude Code 2.1.233 rejects --restricted; file tools stay in the working directory",
+	}
 }
 
 // grokVersionRE matches `agent --version` from the Grok launcher
@@ -137,9 +166,14 @@ func Grok(ctx context.Context, run Exec, path string, env []string) []api.Check 
 		return []api.Check{{Name: "grok: CLI", Status: api.CheckFail, Detail: "could not run " + path + ": " + short(err.Error())}}
 	}
 	version := cliVersionLine(out)
-	if code != 0 || !isGrokVersion(version) {
+	v, perr := parseGrokVersion(version)
+	if code != 0 || perr != nil {
 		return []api.Check{{Name: "grok: CLI", Status: api.CheckFail,
 			Detail: "this is not the Grok launcher (its version reads " + clean(version) + "); point platforms.grok.path at the agent command"}}
+	}
+	if !supportedGrok(v) {
+		return []api.Check{{Name: "grok: CLI", Status: api.CheckFail,
+			Detail: clean(fmt.Sprintf("no implementation for CLI %s; the known version is 2.0.15", v))}}
 	}
 	checks := []api.Check{{Name: "grok: CLI", Status: api.CheckOK, Detail: version}}
 	out, _, err = run(ctx, path, []string{"status", "--format", "json"}, env)

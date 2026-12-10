@@ -99,8 +99,11 @@ func newWorld(t *testing.T) *world {
 	}
 	w.env.Exec = func(_ context.Context, path string, args []string, env []string) ([]byte, int, error) {
 		w.execEnv = append(w.execEnv, env)
-		if strings.Join(args, " ") == "auth status --json" {
+		switch strings.Join(args, " ") {
+		case "auth status --json":
 			return []byte(w.claude), w.claudeX, nil
+		case "--version":
+			return []byte("2.1.233 (Claude Code)\n"), 0, nil
 		}
 		return nil, 127, fmt.Errorf("unexpected command %v", args)
 	}

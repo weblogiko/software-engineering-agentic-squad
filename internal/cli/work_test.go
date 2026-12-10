@@ -25,10 +25,13 @@ func git(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// cliVersionLine answers `exe --version` and exits before a fake records a run.
+// Unset SQUAD_CLI_VERSION reports Claude Code 2.1.233.
+const cliVersionLine = "if [ \"$1\" = --version ]; then printf '%s\\n' \"${SQUAD_CLI_VERSION:-2.1.233 (Claude Code)}\"; exit 0; fi\n"
+
 // A fake claude: as the reviewer it asks for changes on its first look and
 // approves after that; as the implementer it edits a file.
-const fakeAgent = `#!/bin/sh
-case "$2" in
+const fakeAgent = "#!/bin/sh\n" + cliVersionLine + `case "$2" in
 *"code reviewer"*)
   if [ -f "$(dirname "$0")/reviewed" ]; then
     v='{"verdict":"approved","summary":"Good now."}'
@@ -262,7 +265,7 @@ func TestSweepRunsThePMOnAToDoCard(t *testing.T) {
 	root, _ := filepath.EvalSymlinks(t.TempDir())
 	exe := filepath.Join(root, "claude")
 	pmAnswer := `{"decision":"split","summary":"Two parts.","children":[{"repo":"acme/api","title":"Part one","body":"Do it.","role":"PO"}]}`
-	script := "#!/bin/sh\ncase \"$2\" in\n*\"product manager\"*)\n  echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\",\"total_cost_usd\":0.01,\"usage\":{\"input_tokens\":1,\"output_tokens\":2},\"structured_output\":" + pmAnswer + "}'\n  ;;\n*) exit 1 ;;\nesac\n"
+	script := "#!/bin/sh\n" + cliVersionLine + "case \"$2\" in\n*\"product manager\"*)\n  echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\",\"total_cost_usd\":0.01,\"usage\":{\"input_tokens\":1,\"output_tokens\":2},\"structured_output\":" + pmAnswer + "}'\n  ;;\n*) exit 1 ;;\nesac\n"
 	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

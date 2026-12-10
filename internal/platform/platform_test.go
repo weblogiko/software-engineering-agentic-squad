@@ -77,7 +77,10 @@ func TestClaudeLoggedInVariants(t *testing.T) {
 		"logged in no date": {`{"loggedIn":true,"authMethod":"claude.ai"}`, api.CheckOK},
 	}
 	for name, tc := range cases {
-		run, calls := fake(map[string]result{"auth status --json": {out: tc.out}})
+		run, calls := fake(map[string]result{
+			"auth status --json": {out: tc.out},
+			"--version":          {out: "2.1.337 (Claude Code)\n"},
+		})
 		checks := Claude(ctx, run, lookOK, "", nil)
 		l := find(checks, "claude: login")
 		if l == nil || l.Status != tc.want {
@@ -89,7 +92,7 @@ func TestClaudeLoggedInVariants(t *testing.T) {
 		if find(checks, "claude: sandbox strength") == nil {
 			t.Errorf("%s: no sandbox strength reported", name)
 		}
-		if len(*calls) != 1 || !strings.HasPrefix((*calls)[0], "/usr/local/bin/claude ") {
+		if len(*calls) != 2 || !strings.HasPrefix((*calls)[0], "/usr/local/bin/claude ") {
 			t.Errorf("%s: calls %v", name, *calls)
 		}
 	}
@@ -101,12 +104,17 @@ func TestGrokPathIsRequiredAndVersionIdentityIsChecked(t *testing.T) {
 		t.Fatalf("%+v calls %v", c, *calls)
 	}
 	run, _ = fake(map[string]result{
-		"--version":            {out: "grok 2.0.13 (c886b8920efa, public 1.0.104) [unified]\n"},
+		"--version":            {out: "grok 2.0.15 (c886b8920efa, public 1.0.104) [unified]\n"},
 		"status --format json": {out: `{"isAuthenticated":true}`},
 	})
 	c := Grok(ctx, run, "/Users/a/.local/bin/agent", nil)
 	if find(c, "grok: CLI").Status != api.CheckOK || find(c, "grok: login").Status != api.CheckOK || find(c, "grok: sandbox strength") == nil {
 		t.Fatalf("%+v", c)
+	}
+	run, _ = fake(map[string]result{"--version": {out: "grok 2.0.13\n"}})
+	c = Grok(ctx, run, "/Users/a/.local/bin/agent", nil)
+	if find(c, "grok: CLI").Status != api.CheckFail || !strings.Contains(find(c, "grok: CLI").Detail, "2.0.13") || find(c, "grok: login") != nil {
+		t.Fatalf("an unimplemented launcher passed preflight: %+v", c)
 	}
 	run, _ = fake(map[string]result{"--version": {out: "2026.12.04-3564be9\n"}})
 	c = Grok(ctx, run, "/opt/cursor-agent", nil)
@@ -117,7 +125,7 @@ func TestGrokPathIsRequiredAndVersionIdentityIsChecked(t *testing.T) {
 
 func TestGrokLoggedOutExitsZeroButMustFail(t *testing.T) {
 	run, _ := fake(map[string]result{
-		"--version":            {out: "grok 2.0.13\n"},
+		"--version":            {out: "grok 2.0.15\n"},
 		"status --format json": {out: `{"status":"unauthenticated","isAuthenticated":false,"message":"Not logged in"}`, exit: 0},
 	})
 	c := Grok(ctx, run, "/Users/a/.local/bin/agent", nil)
@@ -126,6 +134,24 @@ func TestGrokLoggedOutExitsZeroButMustFail(t *testing.T) {
 	}
 	if find(c, "grok: sandbox strength") != nil {
 		t.Fatal("no strength claim for a platform that cannot log in")
+	}
+}
+
+func TestClaude233IsPartialOnMacOS(t *testing.T) {
+	s := claudeStrengthCheck("2.1.233", "darwin")
+	if s.Status != api.CheckWarn || !strings.Contains(s.Detail, "2.1.233") || !strings.Contains(s.Detail, Partial) {
+		t.Fatalf("%+v", s)
+	}
+	if s := claudeStrengthCheck("2.1.337", "darwin"); s.Status != api.CheckOK || !strings.Contains(s.Detail, Strong) {
+		t.Fatalf("%+v", s)
+	}
+	run, _ := fake(map[string]result{
+		"auth status --json": {out: `{"loggedIn":true,"authMethod":"claude.ai"}`},
+		"--version":          {out: "2.1.999 (Claude Code)\n"},
+	})
+	c := Claude(ctx, run, lookOK, "", nil)
+	if find(c, "claude: CLI").Status != api.CheckFail || find(c, "claude: sandbox strength") != nil {
+		t.Fatalf("%+v", c)
 	}
 }
 

@@ -20,7 +20,7 @@ func TestSweepRunsThePMThroughTheAgentCommandWhenOnlyGrokIsEnabled(t *testing.T)
 	}
 	exe := filepath.Join(root, "agent")
 	calls := filepath.Join(root, "calls")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + calls + "'\n" +
+	script := "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '%s\\n' 'grok 2.0.15 (test)'; exit 0; fi\nprintf '%s\\n' \"$@\" > '" + calls + "'\n" +
 		"echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\",\"structured_output\":{\"decision\":\"refine\",\"summary\":\"clear enough\"}}'\n"
 	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
 		t.Fatal(err)

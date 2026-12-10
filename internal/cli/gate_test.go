@@ -16,8 +16,7 @@ import (
 // A fake claude with an Architect gate. As the reviewer it asks for changes on
 // its first look and approves after that; as the gate it says go, or no_go
 // when a file named nogo sits next to it; the implementer saves its prompt.
-const fakeGateAgent = `#!/bin/sh
-d="$(dirname "$0")"
+const fakeGateAgent = "#!/bin/sh\n" + cliVersionLine + `d="$(dirname "$0")"
 case "$2" in
 *"acting as a gate"*)
   if [ -f "$d/nogo" ]; then

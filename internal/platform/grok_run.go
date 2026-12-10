@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -32,6 +33,10 @@ type GrokRun struct {
 	Tools   []string
 	Allowed []string
 	Schema  string
+	// omitSchema drops --json-schema. Cursor-managed inference rejects that
+	// flag, so the retry puts the schema in the prompt and reads the JSON
+	// object from the reply.
+	omitSchema bool
 	// DenyRead are absolute paths the Run must not read: at least the squad
 	// home. ~/.ssh is always added.
 	DenyRead []string
@@ -130,8 +135,9 @@ func grokAllow(a string) (string, bool, error) {
 	return "", false, fmt.Errorf("grok run: bad allowed-tool entry %q", a)
 }
 
-// Args is the agent command line, without the executable. profile is the
-// sandbox profile name, usually one installSandbox just wrote.
+// Args is the grok 2.0.15 command line, without the executable. profile is
+// the sandbox profile name, usually one installSandbox just wrote. Run reads
+// `agent --version` and calls this only for that version.
 func (r GrokRun) Args(profile string) ([]string, error) {
 	if err := r.validate(); err != nil {
 		return nil, err
@@ -176,10 +182,21 @@ func (r GrokRun) Args(profile string) ([]string, error) {
 	if r.Model != "" {
 		args = append(args, "--model", r.Model)
 	}
-	if r.Schema != "" {
+	if r.Schema != "" && !r.omitSchema {
 		args = append(args, "--json-schema", r.Schema)
 	}
 	return args, nil
+}
+
+// schemaPrompt is the retry prompt: the same instruction, then the schema the
+// CLI would not accept as --json-schema. ok is false when that would pass
+// the prompt-size limit.
+func (r GrokRun) schemaPrompt() (string, bool) {
+	const lead = "\n\nReply with one JSON object and no other text. It must match this JSON Schema:\n"
+	if r.Schema == "" || len(r.Prompt)+len(lead)+len(r.Schema)+1 > maxPromptBytes {
+		return "", false
+	}
+	return r.Prompt + lead + r.Schema + "\n", true
 }
 
 func (r GrokRun) denyRules() []string {
@@ -218,6 +235,34 @@ func (r GrokRun) Run(ctx context.Context) (RunResult, error) {
 	if err := r.validate(); err != nil {
 		return RunResult{}, err
 	}
+	started := time.Now()
+	line, err := execVersion(ctx, "grok run", r.Exe, r.Env, r.Timeout)
+	if err != nil {
+		return probeErr(ctx, r.Timeout, started, err)
+	}
+	v, err := parseGrokVersion(line)
+	if err != nil {
+		return RunResult{}, err
+	}
+	if r.Timeout-time.Since(started) <= 0 {
+		return RunResult{Status: api.RunFailed, Error: fmt.Sprintf("timed out after %s", r.Timeout)}, nil
+	}
+	switch {
+	case supportedGrok(v):
+		return r.runGrok2015(ctx, started)
+	default:
+		return RunResult{}, fmt.Errorf("grok run: no implementation for CLI %s; the known version is 2.0.15", v)
+	}
+}
+
+// runGrok2015 launches grok 2.0.15. That build accepts --json-schema, and
+// Cursor-managed inference rejects it before the agent starts. The retry
+// drops the flag, puts the schema in the prompt, and reads the JSON object
+// from the reply.
+func (r GrokRun) runGrok2015(ctx context.Context, started time.Time) (RunResult, error) {
+	if err := r.validate(); err != nil {
+		return RunResult{}, err
+	}
 	profile, cleanup, err := r.installSandbox()
 	if err != nil {
 		return RunResult{}, err
@@ -225,39 +270,79 @@ func (r GrokRun) Run(ctx context.Context) (RunResult, error) {
 	if cleanup != nil {
 		defer cleanup()
 	}
-	args, err := r.Args(profile)
-	if err != nil {
-		return RunResult{}, err
+	omitSchema := false
+	appendLog := false
+	sandboxRetried := false
+	schemaRetried := false
+	prior := followLog{}
+	var res RunResult
+	for {
+		run := r
+		run.omitSchema = omitSchema
+		if omitSchema {
+			prompt, ok := r.schemaPrompt()
+			if !ok {
+				return res, nil
+			}
+			run.Prompt = prompt
+		}
+		args, err := run.Args(profile)
+		if err != nil {
+			if appendLog {
+				return res, err
+			}
+			return RunResult{}, err
+		}
+		// The attempts share one timeout, including the version probe. A second
+		// full budget would let the run last almost twice as long as r.Timeout.
+		budget := r.Timeout - time.Since(started)
+		if budget <= 0 {
+			if appendLog {
+				return res, nil
+			}
+			return RunResult{Status: api.RunFailed, Error: fmt.Sprintf("timed out after %s", r.Timeout)}, nil
+		}
+		res, err = follow(ctx, "grok run", r.Exe, filepath.Clean(r.Dir), args, r.Env, r.LogPath, budget, r.Progress, true, appendLog, prior)
+		if err != nil {
+			return res, err
+		}
+		if omitSchema {
+			res = withStructuredFromText(res, r.Schema)
+		}
+		if res.LogTruncated {
+			prior.truncated = true
+		}
+		switch {
+		case !sandboxRetried && r.canFallbackSandbox(res):
+			// A custom profile with a deny list refuses to start when the
+			// kernel cannot enforce it (Landlock missing on Linux, bubblewrap
+			// missing for the deny mounts). A built-in profile warns and
+			// continues. Retry once with workspace so a read-only Run is not
+			// dead on that machine. The --deny permission rules are still
+			// passed. The first warning is written into the transcript.
+			sandboxRetried = true
+			profile = "workspace"
+			if err := appendFallbackNote(res.LogPath, "sandbox fallback", res.Error, &prior); err != nil {
+				return res, nil
+			}
+			appendLog = true
+		case !schemaRetried && r.canFallbackSchema(res):
+			// Cursor-managed inference rejects --json-schema before the agent
+			// starts. Retry once without that flag. The schema is in the
+			// prompt, and the JSON object is read from the reply.
+			if _, ok := r.schemaPrompt(); !ok {
+				return res, nil
+			}
+			schemaRetried = true
+			omitSchema = true
+			if err := appendFallbackNote(res.LogPath, "schema fallback", res.Error, &prior); err != nil {
+				return res, nil
+			}
+			appendLog = true
+		default:
+			return res, nil
+		}
 	}
-	started := time.Now()
-	res, err := follow(ctx, "grok run", r.Exe, filepath.Clean(r.Dir), args, r.Env, r.LogPath, r.Timeout, r.Progress, true, false, followLog{})
-	if err != nil || !r.canFallbackSandbox(res) {
-		return res, err
-	}
-	// The two attempts share one timeout. A second full budget would let the
-	// run last almost twice as long as r.Timeout.
-	remain := r.Timeout - time.Since(started)
-	if remain <= 0 {
-		return res, nil
-	}
-	// A custom profile with a deny list refuses to start when the kernel
-	// cannot enforce it (Landlock missing on Linux, bubblewrap missing for
-	// the deny mounts). A built-in profile warns and continues. Retry once
-	// with workspace so a read-only Run is not dead on that machine. The
-	// --deny permission rules are still passed. The first warning is written
-	// into the transcript: a successful retry replaces this result, and the
-	// log is what shows the custom sandbox was not applied.
-	// stdoutBytes is zero here, so the first attempt added nothing to the
-	// transcript. The note below is the first thing that counts toward the cap.
-	prior := followLog{truncated: res.LogTruncated}
-	if err := appendSandboxNote(res.LogPath, res.Error, &prior); err != nil {
-		return res, nil
-	}
-	args, err = r.Args("workspace")
-	if err != nil {
-		return res, err
-	}
-	return follow(ctx, "grok run", r.Exe, filepath.Clean(r.Dir), args, r.Env, r.LogPath, remain, r.Progress, true, true, prior)
 }
 
 // canFallbackSandbox is the startup refusal that a built-in profile can
@@ -267,6 +352,21 @@ func (r GrokRun) Run(ctx context.Context) (RunResult, error) {
 // could read the protected paths.
 func (r GrokRun) canFallbackSandbox(res RunResult) bool {
 	return sandboxRefused(res) && res.stdoutBytes == 0 && !r.allowsShell()
+}
+
+// canFallbackSchema is the startup refusal from Cursor-managed inference.
+// The agent has not acted: stdout is still empty. A later attempt drops
+// --json-schema only, not the sandbox or the tool allowlist.
+func (r GrokRun) canFallbackSchema(res RunResult) bool {
+	return r.Schema != "" && !r.omitSchema && schemaRefused(res)
+}
+
+// schemaRefused reports the CLI stopped before a result because
+// --json-schema does not apply to Cursor-managed inference. The stored
+// error keeps only the first 60 characters of stderr.
+func schemaRefused(res RunResult) bool {
+	return res.Status == api.RunFailed && res.stdoutBytes == 0 &&
+		strings.Contains(res.Error, "outputSchema") && strings.Contains(res.Error, "Cursor")
 }
 
 // allowsShell reports a tool list or allow rule that can run a shell command.
@@ -284,10 +384,10 @@ func (r GrokRun) allowsShell() bool {
 	return false
 }
 
-// appendSandboxNote records why the custom sandbox was skipped. A note that
-// would cross maxLogBytes is omitted and the cap is marked used.
-func appendSandboxNote(path, warning string, prior *followLog) error {
-	line := "sandbox fallback: " + warning + "\n"
+// appendFallbackNote records why an attempt was skipped. A note that would
+// cross maxLogBytes is omitted and the cap is marked used.
+func appendFallbackNote(path, kind, warning string, prior *followLog) error {
+	line := kind + ": " + warning + "\n"
 	if prior.n+len(line) > maxLogBytes {
 		prior.truncated = true
 		return nil
@@ -301,6 +401,96 @@ func appendSandboxNote(path, warning string, prior *followLog) error {
 		return err
 	}
 	prior.n += len(line)
+	return nil
+}
+
+// withStructuredFromText fills Structured from the reply when the CLI did
+// not return structured_output. Cursor-managed inference has no schema flag,
+// so the object is in the result text.
+func withStructuredFromText(res RunResult, schema string) RunResult {
+	if schema == "" || len(res.Structured) > 0 {
+		return res
+	}
+	if raw := jsonObject(res.Text); raw != nil {
+		res.Structured = raw
+	}
+	return res
+}
+
+// jsonObject returns the only JSON object in text, including one wrapped in
+// a markdown fence. It returns nil when the text has no object or more than
+// one: a reply that offers two objects does not say which is the answer.
+func jsonObject(text string) json.RawMessage {
+	s := strings.TrimSpace(text)
+	if strings.HasPrefix(s, "```") {
+		rest := strings.TrimPrefix(s, "```")
+		rest = strings.TrimPrefix(rest, "json")
+		rest = strings.TrimPrefix(rest, "JSON")
+		if i := strings.LastIndex(rest, "```"); i >= 0 {
+			rest = rest[:i]
+		}
+		s = strings.TrimSpace(rest)
+	}
+	var found json.RawMessage
+	for i := 0; i < len(s); {
+		if s[i] != '{' {
+			i++
+			continue
+		}
+		raw := scanObject(s[i:])
+		if raw == nil {
+			i++
+			continue
+		}
+		if found != nil {
+			return nil
+		}
+		found = raw
+		i += len(raw)
+	}
+	return found
+}
+
+// scanObject returns the JSON object at the start of s when the braces
+// balance and the bytes are valid JSON.
+func scanObject(s string) json.RawMessage {
+	if s == "" || s[0] != '{' {
+		return nil
+	}
+	depth := 0
+	inStr := false
+	esc := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inStr {
+			if esc {
+				esc = false
+				continue
+			}
+			switch c {
+			case '\\':
+				esc = true
+			case '"':
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				raw := json.RawMessage(s[:i+1])
+				if json.Valid(raw) {
+					return raw
+				}
+				return nil
+			}
+		}
+	}
 	return nil
 }
 
