@@ -3,9 +3,11 @@
 #
 # The assets are published by .goreleaser.yaml: a tag v1.2.3 produces
 # squad_1.2.3_<os>_<arch>.tar.gz and checksums.txt. The scheduled job
-# (internal/schedule) records the binary's absolute path, so an update
-# replaces that file when it can. Otherwise the binary goes in the Go
-# bin folder: $GOBIN, $(go env GOPATH)/bin, or ~/go/bin.
+# (internal/schedule) records the binary's absolute path. An update
+# replaces that file, any other squad binary already in the Go bin folder
+# or on PATH, and every other file the release archive contains next to
+# them. When nothing is installed yet, the binary goes in the Go bin
+# folder: $GOBIN, $(go env GOPATH)/bin, or ~/go/bin.
 #
 #   curl -fsSL https://raw.githubusercontent.com/weblogiko/software-engineering-agentic-squad/main/install.sh | sh
 #   sh install.sh --version v1.2.3 --dir "$HOME/go/bin"
@@ -27,13 +29,14 @@ usage() {
 	cat <<'EOF'
 Usage: install.sh [--version v1.2.3] [--dir DIR] [--force]
 
-Download the latest squad release and install it into the Go bin folder
-($GOBIN, or $(go env GOPATH)/bin, or ~/go/bin). When a Sweep is already
-scheduled, replace the binary that job runs so the next Sweep uses the
-new version.
+Download the latest squad release. The first install goes in the Go bin
+folder ($GOBIN, or $(go env GOPATH)/bin, or ~/go/bin). An update replaces
+the binary a scheduled Sweep runs, any other squad binary already in that
+folder or on PATH, and any other file shipped in the release archive.
 
 Running it again updates an existing install. ~/.squad and the schedule
-are left as they are.
+are left as they are. If the scheduled binary cannot be replaced, the
+install stops instead of leaving that Sweep on the old file.
 
   --version v1.2.3   install this release instead of the latest
   --dir DIR          install DIR/squad instead of the default location
@@ -274,10 +277,73 @@ explain_schedule_skip() {
 	printf 'Installing %s. Run `squad init` again so the schedule uses it.\n' "$fallback" >&2
 }
 
-# choose_dest prints the file to write. refresh_schedule runs first.
-choose_dest() {
+# squad_on_path is the squad binary PATH would run, if any. Tests replace it.
+squad_on_path() {
+	command -v squad 2>/dev/null || true
+}
+
+# schedule_must_replace is true when a Sweep job on this machine points at a
+# binary this install cannot write. Leaving it and installing somewhere else
+# would keep the next Sweep on the old file.
+schedule_must_replace() {
+	if [ -n "$schedule_broken" ]; then
+		return 0
+	fi
+	if [ -z "$schedule_path" ]; then
+		return 1
+	fi
+	case $schedule_path in
+	/*) ;;
+	*) return 1 ;;
+	esac
+	if [ "$(basename "$schedule_path")" != squad ]; then
+		return 1
+	fi
+	dir=$(dirname "$schedule_path")
+	if [ ! -d "$dir" ]; then
+		return 1
+	fi
+	if dest_ok "$schedule_path"; then
+		return 1
+	fi
+	return 0
+}
+
+# add_target prints path once. target_list remembers what was printed.
+target_list=
+add_target() {
+	path=$1
+	case "
+$target_list
+" in
+	*"
+$path
+"*) return 0 ;;
+	esac
+	target_list=${target_list:+$target_list
+}$path
+	printf '%s\n' "$path"
+}
+
+# add_existing adds a squad binary that is already on disk and writable.
+add_existing() {
+	path=$1
+	if [ -z "$path" ] || [ ! -e "$path" ]; then
+		return 0
+	fi
+	if dest_ok "$path"; then
+		add_target "$path"
+	fi
+}
+
+# install_targets prints each squad binary an update must replace, one per
+# line. The scheduled job comes first. refresh_schedule runs first.
+# --dir writes only that directory, so a trial install does not touch the
+# job's binary.
+install_targets() {
 	home=$1
 	forced=$2
+	target_list=
 	fallback=$(default_bindir "$home")/squad
 	if [ -n "$forced" ]; then
 		dest=${forced%/}/squad
@@ -288,13 +354,27 @@ choose_dest() {
 		return 0
 	fi
 	if dest_ok "$schedule_path"; then
-		printf '%s\n' "$schedule_path"
-		return 0
-	fi
-	if [ -n "$schedule_path" ] || [ -n "$schedule_broken" ]; then
+		add_target "$schedule_path"
+	elif schedule_must_replace; then
+		if [ -n "$schedule_broken" ]; then
+			die "a scheduled Sweep is configured in $schedule_broken, and its binary path could not be read. The install stopped so that job is not left on the old binary."
+		fi
+		die "the scheduled Sweep runs $schedule_path, and this install cannot replace it. The install stopped so that job is not left on the old binary."
+	elif [ -n "$schedule_path" ] || [ -n "$schedule_broken" ]; then
 		explain_schedule_skip "$fallback"
+		add_target "$fallback"
+	else
+		add_target "$fallback"
 	fi
-	printf '%s\n' "$fallback"
+	add_existing "$fallback"
+	add_existing "$(squad_on_path)"
+}
+
+# choose_dest prints the first file install_targets would write.
+# The substitution keeps a refusal (die) from disappearing into a pipe.
+choose_dest() {
+	targets=$(install_targets "$@") || return $?
+	printf '%s\n' "$targets" | awk 'NR == 1 { print; exit }'
 }
 
 checksum_for() {
@@ -366,30 +446,44 @@ place_binary() {
 	fi
 }
 
+# install_from_archive checks the archive and copies every file in it into
+# the directory of each destination listed in $5, one squad path per line.
+# A later release that adds a file replaces the copy already installed
+# beside squad. The list is a file so a path may contain spaces.
 install_from_archive() {
 	archive=$1
 	checksums=$2
 	name=$3
-	dest=$4
-	unpacked=$5
+	unpacked=$4
+	list=$5
 	verify_checksum "$checksums" "$name" "$archive"
+	rm -rf "$unpacked"
 	mkdir -p "$unpacked"
 	tar -xzf "$archive" -C "$unpacked"
-	src=
-	if [ -f "$unpacked/squad" ]; then
-		src=$unpacked/squad
-	else
-		for f in "$unpacked"/*/squad; do
-			if [ -f "$f" ]; then
-				src=$f
+	root=$unpacked
+	if [ ! -f "$root/squad" ]; then
+		root=
+		for d in "$unpacked"/*; do
+			if [ -f "$d/squad" ]; then
+				root=$d
 				break
 			fi
 		done
 	fi
-	if [ -z "$src" ]; then
+	if [ -z "$root" ] || [ ! -f "$root/squad" ]; then
 		die "archive $name contains no squad binary"
 	fi
-	place_binary "$src" "$dest"
+	while IFS= read -r dest; do
+		if [ -z "$dest" ]; then
+			continue
+		fi
+		dir=$(dirname "$dest")
+		for f in "$root"/*; do
+			if [ -f "$f" ]; then
+				place_binary "$f" "$dir/$(basename "$f")"
+			fi
+		done
+	done <"$list"
 }
 
 up_to_date() {
@@ -400,6 +494,22 @@ up_to_date() {
 	fi
 	got=$("$dest" version 2>/dev/null || true)
 	[ "$got" = "squad $ver" ]
+}
+
+# targets_current reports whether every listed binary already is ver.
+targets_current() {
+	list=$1
+	ver=$2
+	while IFS= read -r dest; do
+		if [ -z "$dest" ]; then
+			continue
+		fi
+		if ! up_to_date "$dest" "$ver"; then
+			return 1
+		fi
+	done <<EOF
+$list
+EOF
 }
 
 path_hint() {
@@ -491,7 +601,7 @@ main() {
 		cron_text=$(classify_crontab "$cron_status" "$cron_out")
 	fi
 	refresh_schedule "$home" "$cron_text"
-	dest=$(choose_dest "$home" "$dir_flag")
+	targets=$(install_targets "$home" "$dir_flag") || exit $?
 
 	if [ -n "$version_flag" ]; then
 		tag=$(normalize_tag "$version_flag")
@@ -499,22 +609,33 @@ main() {
 		tag=$(latest_tag)
 	fi
 	ver=$(version_of_tag "$tag")
-	if [ "$force" -ne 1 ] && up_to_date "$dest" "$ver"; then
-		printf 'squad %s is already installed at %s\n' "$ver" "$dest"
-		path_hint "$dest"
+	if [ "$force" -ne 1 ] && targets_current "$targets" "$ver"; then
+		printf 'squad %s is already installed\n' "$ver"
+		printf '%s\n' "$targets" | while IFS= read -r dest; do
+			if [ -n "$dest" ]; then
+				printf '  %s\n' "$dest"
+				path_hint "$dest"
+			fi
+		done
 		return 0
 	fi
 
 	name=$(asset_name "$ver" "$goos" "$goarch")
 	tmp=$(mktemp -d)
 	trap 'rm -rf "$tmp"' EXIT INT TERM
+	printf '%s\n' "$targets" >"$tmp/targets"
 	base="https://github.com/${REPO}/releases/download/${tag}"
 	printf 'Installing squad %s for %s/%s\n' "$ver" "$goos" "$goarch"
 	download "$base/$name" "$tmp/$name"
 	download "$base/checksums.txt" "$tmp/checksums.txt"
-	install_from_archive "$tmp/$name" "$tmp/checksums.txt" "$name" "$dest" "$tmp/unpacked"
-	printf 'Installed squad %s at %s\n' "$ver" "$dest"
-	path_hint "$dest"
+	install_from_archive "$tmp/$name" "$tmp/checksums.txt" "$name" "$tmp/unpacked" "$tmp/targets"
+	printf 'Installed squad %s\n' "$ver"
+	while IFS= read -r dest; do
+		if [ -n "$dest" ]; then
+			printf '  %s\n' "$dest"
+			path_hint "$dest"
+		fi
+	done <"$tmp/targets"
 }
 
 if [ "${SQUAD_INSTALL_SOURCE_ONLY:-}" != 1 ]; then
