@@ -23,7 +23,10 @@ func fakeClaude(t *testing.T, body string) (exe, rec string) {
 		t.Fatal(err)
 	}
 	exe = filepath.Join(d, "claude")
+	// --version is the probe Run makes before a launch. Answer it and exit
+	// before recording arguments, so the recorded argv is the real run.
 	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = --version ]; then printf '%s\\n' \"${SQUAD_CLI_VERSION:-2.1.233}\"; exit 0; fi\n" +
 		"printf '%s\\n' \"$@\" > '" + rec + "/args'\n" +
 		"pwd > '" + rec + "/pwd'\n" +
 		"env > '" + rec + "/env'\n" +
@@ -116,52 +119,112 @@ func TestClaudeRunSucceedsAndReportsUsage(t *testing.T) {
 func TestClaudeArgsApplyTheRestrictions(t *testing.T) {
 	r := baseRun(t, "/usr/bin/claude")
 	r.Model, r.Schema = "sonnet", `{"type":"object"}`
-	args, err := r.Args()
-	if err != nil {
-		t.Fatal(err)
-	}
-	has := func(flag, value string) bool {
-		for i, a := range args {
-			if a == flag && (value == "\x00" || (i+1 < len(args) && args[i+1] == value)) {
-				return true
-			}
-		}
-		return false
-	}
-	for flag, value := range map[string]string{
-		"--restricted": "\x00", "--verbose": "\x00", "--no-session-persistence": "\x00",
-		"--permission-mode": "dontAsk", "--setting-sources": "", "--output-format": "stream-json",
-		"--tools": "Read,Edit,Bash", "--allowedTools": "Read,Edit,Bash(go test:*)",
-		"--max-budget-usd": "1.5", "--model": "sonnet", "--json-schema": `{"type":"object"}`,
+	for _, tt := range []struct {
+		line       string
+		restricted bool
+	}{
+		{"2.1.233 (Claude Code)", false},
+		{"2.1.337 (Claude Code)", true},
 	} {
-		if !has(flag, value) {
-			t.Errorf("missing %s %q in %q", flag, value, args)
-		}
-	}
-	var settings struct {
-		Sandbox struct {
-			Enabled           bool `json:"enabled"`
-			AutoAllowBash     bool `json:"autoAllowBashIfSandboxed"`
-			AllowUnsandboxed  bool `json:"allowUnsandboxedCommands"`
-			FailIfUnavailable bool `json:"failIfUnavailable"`
-			Filesystem        struct {
-				DenyRead []string `json:"denyRead"`
-			} `json:"filesystem"`
-		} `json:"sandbox"`
-	}
-	for i, a := range args {
-		if a == "--settings" {
-			if err := json.Unmarshal([]byte(args[i+1]), &settings); err != nil {
+		t.Run(tt.line, func(t *testing.T) {
+			args, err := r.argsFor(tt.line)
+			if err != nil {
 				t.Fatal(err)
 			}
-		}
+			has := func(flag, value string) bool {
+				for i, a := range args {
+					if a == flag && (value == "\x00" || (i+1 < len(args) && args[i+1] == value)) {
+						return true
+					}
+				}
+				return false
+			}
+			if has("--restricted", "\x00") != tt.restricted {
+				t.Fatalf("--restricted present=%v, want %v in %q", has("--restricted", "\x00"), tt.restricted, args)
+			}
+			for flag, value := range map[string]string{
+				"--verbose": "\x00", "--no-session-persistence": "\x00",
+				"--permission-mode": "dontAsk", "--setting-sources": "", "--output-format": "stream-json",
+				"--tools": "Read,Edit,Bash", "--allowedTools": "Read,Edit,Bash(go test:*)",
+				"--max-budget-usd": "1.5", "--model": "sonnet", "--json-schema": `{"type":"object"}`,
+			} {
+				if !has(flag, value) {
+					t.Errorf("missing %s %q in %q", flag, value, args)
+				}
+			}
+			var settings struct {
+				Sandbox struct {
+					Enabled           bool `json:"enabled"`
+					AutoAllowBash     bool `json:"autoAllowBashIfSandboxed"`
+					AllowUnsandboxed  bool `json:"allowUnsandboxedCommands"`
+					FailIfUnavailable bool `json:"failIfUnavailable"`
+					Filesystem        struct {
+						DenyRead []string `json:"denyRead"`
+					} `json:"filesystem"`
+				} `json:"sandbox"`
+			}
+			for i, a := range args {
+				if a == "--settings" {
+					if err := json.Unmarshal([]byte(args[i+1]), &settings); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			s := settings.Sandbox
+			if !s.Enabled || !s.AutoAllowBash || s.AllowUnsandboxed || !s.FailIfUnavailable {
+				t.Errorf("sandbox settings: %+v", s)
+			}
+			if strings.Join(s.Filesystem.DenyRead, ",") != "~/.ssh,/Users/u/.squad" {
+				t.Errorf("denyRead %v", s.Filesystem.DenyRead)
+			}
+		})
 	}
-	s := settings.Sandbox
-	if !s.Enabled || !s.AutoAllowBash || s.AllowUnsandboxed || !s.FailIfUnavailable {
-		t.Errorf("sandbox settings: %+v", s)
+	if _, err := r.argsFor("2.1.999 (Claude Code)"); err == nil || !strings.Contains(err.Error(), "2.1.999") {
+		t.Fatalf("unknown version: %v", err)
 	}
-	if strings.Join(s.Filesystem.DenyRead, ",") != "~/.ssh,/Users/u/.squad" {
-		t.Errorf("denyRead %v", s.Filesystem.DenyRead)
+	if _, err := r.argsFor("2026.12.02-8b70b6c"); err == nil || !strings.Contains(err.Error(), "not Claude Code") {
+		t.Fatalf("date version: %v", err)
+	}
+}
+
+func TestClaudeRunUsesTheVersionTheCLIReports(t *testing.T) {
+	for _, tt := range []struct {
+		version    string
+		restricted bool
+	}{
+		{"2.1.233 (Claude Code)", false},
+		{"2.1.337 (Claude Code)", true},
+	} {
+		t.Run(tt.version, func(t *testing.T) {
+			exe, rec := fakeClaude(t, okStream)
+			r := baseRun(t, exe)
+			r.Env = append(r.Env, "SQUAD_CLI_VERSION="+tt.version)
+			if _, err := r.Run(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			var restricted bool
+			for _, line := range strings.Split(readRec(t, rec, "args"), "\n") {
+				if line == "--restricted" {
+					restricted = true
+				}
+			}
+			if restricted != tt.restricted {
+				t.Fatalf("--restricted=%v, want %v\n%s", restricted, tt.restricted, readRec(t, rec, "args"))
+			}
+		})
+	}
+}
+
+func TestClaudeRunRefusesAnUnknownCLIVersion(t *testing.T) {
+	exe, rec := fakeClaude(t, okStream)
+	r := baseRun(t, exe)
+	r.Env = append(r.Env, "SQUAD_CLI_VERSION=2.1.999")
+	_, err := r.Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "no implementation") || !strings.Contains(err.Error(), "2.1.999") {
+		t.Fatal(err)
+	}
+	if _, statErr := os.Stat(filepath.Join(rec, "args")); !os.IsNotExist(statErr) {
+		t.Fatal("an unknown version still launched")
 	}
 }
 
@@ -190,7 +253,7 @@ func TestClaudeRunRefusesUnsafeSetups(t *testing.T) {
 		r.Dir = t.TempDir()
 		r.DenyRead = []string{"/Users/u/.squad"}
 		mutate(&r)
-		if _, err := r.Args(); err == nil {
+		if _, err := r.argsFor("2.1.233 (Claude Code)"); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
 	}
@@ -198,7 +261,7 @@ func TestClaudeRunRefusesUnsafeSetups(t *testing.T) {
 	r := good
 	r.Dir = t.TempDir()
 	r.DenyRead = []string{"/Users/u/.squad"}
-	if _, err := r.Args(); err != nil {
+	if _, err := r.argsFor("2.1.233 (Claude Code)"); err != nil {
 		t.Errorf("a valid run was refused: %v", err)
 	}
 }

@@ -18,8 +18,7 @@ func frontAgent(po1, po2, arch string) string {
 	out := func(v string) string {
 		return `echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":2},"structured_output":` + v + `}'`
 	}
-	return `#!/bin/sh
-d=$(dirname "$0")
+	return "#!/bin/sh\n" + cliVersionLine + `d=$(dirname "$0")
 case "$2" in
 *"architect of a small software team"*)
   ` + out(arch) + `

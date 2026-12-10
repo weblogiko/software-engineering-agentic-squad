@@ -88,7 +88,7 @@ func newPMRig(t *testing.T, structured string) *pmRig {
 	}
 	structured = one.String()
 	exe := filepath.Join(root, "claude")
-	script := "#!/bin/sh\nprintf '%s' \"$2\" > '" + root + "/prompt'\npwd > '" + root + "/pwd'\n" +
+	script := "#!/bin/sh\n" + answerCLIVersion + "printf '%s' \"$2\" > '" + root + "/prompt'\npwd > '" + root + "/pwd'\n" +
 		`echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":2},"structured_output":` + structured + "}'\n"
 	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
