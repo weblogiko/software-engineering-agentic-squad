@@ -457,6 +457,43 @@ func TestNeedsHumanClearMatchesTheTicketWhateverItsCase(t *testing.T) {
 	}
 }
 
+func TestUnknownSweepDoesNotCloseTheStreak(t *testing.T) {
+	h := newHarness(t)
+	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 2 })
+	sw := h.sweep()
+	failN(h, sw, "o/r#1", 2)
+	if err := h.s.AddEvent("runner", api.EventRequest{
+		Kind: "ticket.needs-human", SweepID: "sw_missing", Ticket: "o/r#1", Message: "the card is in Needs Human",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := h.startRun(sw, "o/r#1"); code != 409 || out["reason"] != api.ReasonRetryCap {
+		t.Fatalf("an unknown Sweep must not close the streak: %d %v", code, out)
+	}
+}
+
+func TestFinishedSweepDoesNotClearASweepRecordedLaterInTheSameSecond(t *testing.T) {
+	h := newHarness(t)
+	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 2 })
+	sw1 := h.sweep()
+	if c, o := h.call("POST", "/sweeps/"+sw1+"/finish", api.SweepFinishRequest{Status: "finished"}); c != 200 {
+		t.Fatalf("finish sweep: %d %v", c, o)
+	}
+	sw2 := h.sweep()
+	failN(h, sw2, "o/r#1", 2)
+	if _, err := h.s.db.Exec(`UPDATE sweeps SET started_at = (SELECT started_at FROM sweeps WHERE id = ?) WHERE id = ?`, sw1, sw2); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.s.AddEvent("runner", api.EventRequest{
+		Kind: "ticket.needs-human", SweepID: sw1, Ticket: "o/r#1", Message: "the card is in Needs Human",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := h.startRun(sw2, "o/r#1"); code != 409 || out["reason"] != api.ReasonRetryCap {
+		t.Fatalf("a Sweep recorded later in the same second must keep its failures: %d %v", code, out)
+	}
+}
+
 func TestRunningSweepClosesFailuresStoredUnderALaterSweep(t *testing.T) {
 	h := newHarness(t)
 	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 2 })
