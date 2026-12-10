@@ -374,22 +374,34 @@ func (s *Sweep) work(ctx context.Context, sweepID string, gh *github.Client, boa
 	// Sweep does: the Hub's page lists a Ticket only while it keeps being
 	// announced, and a Sweep that spends its allowance on PR Runs must not make
 	// every such Ticket drop off it.
-	stacks := map[string]string{}
-	for _, r := range cfg.Repos {
-		stacks[r.FullName] = r.Stack
-	}
-	needsHuman := map[string]bool{}
-	for _, c := range candidatesFrom(items, cfg.Board.Columns, stacks, active) {
-		if c.NeedsHuman {
-			needsHuman[c.Ref] = true
-			s.event(ctx, EventTicketNeedsHuman, sweepID, c.Ref, "the card is in Needs Human")
-		}
-	}
+	needsHuman := s.noteNeedsHuman(ctx, sweepID, cfg, items, active)
 	sum, started, stopped := s.workPRs(ctx, sweepID, gh, active, cfg.Repos, cfg.EnabledAgents, needsHuman)
 	if !stopped {
 		s.dispatchTickets(ctx, sweepID, gh, board, cfg, items, active, &started, &sum)
 	}
 	return sum
+}
+
+// noteNeedsHuman tells the Hub about every card already in Needs Human.
+// That announcement closes the Ticket's failure streak, so a Sweep that
+// fetched the Board and launches no Agent still posts it.
+func (s *Sweep) noteNeedsHuman(ctx context.Context, sweepID string, cfg api.ConfigBody, items []github.Item, active []string) map[string]bool {
+	stacks := map[string]string{}
+	for _, r := range cfg.Repos {
+		stacks[r.FullName] = r.Stack
+	}
+	needsHuman := map[string]bool{}
+	columns := map[string]string{}
+	if cfg.Board != nil {
+		columns = cfg.Board.Columns
+	}
+	for _, c := range candidatesFrom(items, columns, stacks, active) {
+		if c.NeedsHuman {
+			needsHuman[c.Ref] = true
+			s.event(ctx, EventTicketNeedsHuman, sweepID, c.Ref, "the card is in Needs Human")
+		}
+	}
+	return needsHuman
 }
 
 func (s *Sweep) event(ctx context.Context, kind, sweepID, ticket, msg string) {

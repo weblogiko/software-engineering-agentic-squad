@@ -360,7 +360,8 @@ func TestRetryCapAttemptsAndReset(t *testing.T) {
 	if code, _ := h.startRun(sw, "o/r#2"); code != 201 {
 		t.Fatal("other Ticket must be unaffected")
 	}
-	// The Hub counts; a human clearing the cap is a config change (retry_limit up).
+	// Raising retry_limit is one way past the cap. A Sweep that saw the card in
+	// Needs Human is the other (TestNeedsHumanRestartsTheRetryCount).
 	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 3 })
 	code, out := h.startRun(sw, "o/r#1")
 	if code != 201 || out["attempt"] != float64(3) {
@@ -371,6 +372,156 @@ func TestRetryCapAttemptsAndReset(t *testing.T) {
 	_, r := h.startRun(sw, "o/r#1")
 	if r["attempt"] != float64(1) {
 		t.Fatalf("after a success the attempt count must restart: %v", r["attempt"])
+	}
+}
+
+func TestNeedsHumanRestartsTheRetryCount(t *testing.T) {
+	h := newHarness(t)
+	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 2 })
+	sw := h.sweep()
+	failN(h, sw, "o/r#1", 2)
+	failN(h, sw, "o/r#2", 2)
+	if code, out := h.startRun(sw, "o/r#1"); code != 409 || out["reason"] != api.ReasonRetryCap {
+		t.Fatalf("before the column: %d %v", code, out)
+	}
+	// The Sweep the operator ran while the card sat in Needs Human.
+	h.clk.advance(time.Second)
+	if err := h.s.AddEvent("runner", api.EventRequest{
+		Kind:    "ticket.needs-human",
+		SweepID: sw,
+		Ticket:  "o/r#1",
+		Message: "the card is in Needs Human",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The event itself is pruned; the clear must outlive it.
+	if _, err := h.s.db.Exec(`DELETE FROM events WHERE kind = 'ticket.needs-human' AND ticket = ?`, "o/r#1"); err != nil {
+		t.Fatal(err)
+	}
+	items, err := h.s.NeedsHuman()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var otherCapped bool
+	for _, it := range items {
+		if it.Ticket == "o/r#1" && it.Source == "Retry cap reached" {
+			t.Fatalf("a cleared ticket is still listed as the cap: %+v", it)
+		}
+		if it.Ticket == "o/r#2" && it.Source == "Retry cap reached" {
+			otherCapped = true
+		}
+	}
+	if !otherCapped {
+		t.Fatal("another ticket must stay at the cap")
+	}
+	h.clk.advance(time.Second)
+	code, out := h.startRun(sw, "o/r#1")
+	if code != 201 || out["attempt"] != float64(1) {
+		t.Fatalf("after Needs Human the count must restart: %d %v", code, out)
+	}
+	if c, o := h.call("POST", "/runs/"+out["id"].(string)+"/finish", api.RunFinishRequest{Status: api.RunFailed, Error: "boom"}); c != 200 {
+		t.Fatalf("finish restarted run: %d %v", c, o)
+	}
+	h.clk.advance(time.Second)
+	code, out = h.startRun(sw, "o/r#1")
+	if code != 201 || out["attempt"] != float64(2) {
+		t.Fatalf("a failure after the clear must count again: %d %v", code, out)
+	}
+	if c, o := h.call("POST", "/runs/"+out["id"].(string)+"/finish", api.RunFinishRequest{Status: api.RunFailed, Error: "boom"}); c != 200 {
+		t.Fatalf("finish second run: %d %v", c, o)
+	}
+	if code, out = h.startRun(sw, "o/r#1"); code != 409 || out["reason"] != api.ReasonRetryCap {
+		t.Fatalf("the cap must apply to failures after the clear: %d %v", code, out)
+	}
+	if code, out = h.startRun(sw, "o/r#2"); code != 409 || out["reason"] != api.ReasonRetryCap {
+		t.Fatalf("another ticket must stay capped: %d %v", code, out)
+	}
+}
+
+func TestClearCountsAFailureInTheSameSecond(t *testing.T) {
+	h := newHarness(t)
+	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 2 })
+	sw := h.sweep()
+	failN(h, sw, "o/r#1", 2)
+	if err := h.s.AddEvent("runner", api.EventRequest{
+		Kind: "ticket.needs-human", SweepID: sw, Ticket: "o/r#1", Message: "the card is in Needs Human",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, out := h.startRun(sw, "o/r#1")
+	if code != 201 || out["attempt"] != float64(1) {
+		t.Fatalf("same-second restart: %d %v", code, out)
+	}
+	if c, o := h.call("POST", "/runs/"+out["id"].(string)+"/finish", api.RunFinishRequest{Status: api.RunFailed, Error: "boom"}); c != 200 {
+		t.Fatalf("finish: %d %v", c, o)
+	}
+	code, out = h.startRun(sw, "o/r#1")
+	if code != 201 || out["attempt"] != float64(2) {
+		t.Fatalf("a same-second failure after the clear must count: %d %v", code, out)
+	}
+}
+
+func TestStaleNeedsHumanReportDoesNotEraseNewerFailures(t *testing.T) {
+	h := newHarness(t)
+	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 3 })
+	sw1 := h.sweep()
+	failN(h, sw1, "o/r#1", 2)
+	if err := h.s.AddEvent("runner", api.EventRequest{
+		Kind: "ticket.needs-human", SweepID: sw1, Ticket: "o/r#1", Message: "the card is in Needs Human",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if c, o := h.call("POST", "/sweeps/"+sw1+"/finish", api.SweepFinishRequest{Status: "finished"}); c != 200 {
+		t.Fatalf("finish sweep: %d %v", c, o)
+	}
+	h.clk.advance(time.Second)
+	sw2 := h.sweep()
+	code, out := h.startRun(sw2, "o/r#1")
+	if code != 201 || out["attempt"] != float64(1) {
+		t.Fatalf("after the clear: %d %v", code, out)
+	}
+	if c, o := h.call("POST", "/runs/"+out["id"].(string)+"/finish", api.RunFinishRequest{Status: api.RunFailed, Error: "boom"}); c != 200 {
+		t.Fatalf("finish: %d %v", c, o)
+	}
+	h.clk.advance(time.Second)
+	if err := h.s.AddEvent("runner", api.EventRequest{
+		Kind: "ticket.needs-human", SweepID: sw1, Ticket: "o/r#1", Message: "the card is in Needs Human",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, out = h.startRun(sw2, "o/r#1")
+	if code != 201 || out["attempt"] != float64(2) {
+		t.Fatalf("a late report from the older Sweep must not restart the count: %d %v", code, out)
+	}
+}
+
+func TestBackfillClearsFromExistingNeedsHumanEvents(t *testing.T) {
+	h := newHarness(t)
+	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 2 })
+	sw := h.sweep()
+	failN(h, sw, "o/r#1", 2)
+	failN(h, sw, "o/r#2", 2)
+	at := h.clk.now().Unix()
+	if _, err := h.s.db.Exec(`INSERT INTO events(at, kind, actor, sweep_id, ticket, message, data) VALUES (?, 'ticket.needs-human', 'runner', ?, 'o/r#1', 'the card is in Needs Human', '{}')`, at, sw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.s.db.Exec(`INSERT INTO retry_clears(ticket, cleared_at, after_rowid)
+		SELECT latest.ticket, latest.at,
+		       COALESCE((SELECT max(r.rowid) FROM runs r
+		                 WHERE r.ticket = latest.ticket AND r.started_at <= latest.at), 0)
+		FROM (
+		    SELECT ticket, max(at) AS at FROM events
+		    WHERE kind = 'ticket.needs-human' AND ticket IS NOT NULL AND ticket != ''
+		    GROUP BY ticket
+		) AS latest`); err != nil {
+		t.Fatal(err)
+	}
+	code, out := h.startRun(sw, "o/r#1")
+	if code != 201 || out["attempt"] != float64(1) {
+		t.Fatalf("backfill must close the streak: %d %v", code, out)
+	}
+	if code, out = h.startRun(sw, "o/r#2"); code != 409 || out["reason"] != api.ReasonRetryCap {
+		t.Fatalf("a ticket with no report must stay capped: %d %v", code, out)
 	}
 }
 
