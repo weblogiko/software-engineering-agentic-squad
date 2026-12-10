@@ -225,4 +225,96 @@ if (classify_crontab 1 'crontab: permission denied') >/dev/null 2>&1; then
 	fail "a crontab error was ignored"
 fi
 
+# A folder that is not on PATH is added to the login shell's startup file.
+old_path=$PATH
+old_home=$HOME
+old_shell=${SHELL-}
+old_zdot=${ZDOTDIR-}
+unset ZDOTDIR || true
+
+want_quote=$(cat <<'EOF'
+'/tmp/a b/it'\''s'
+EOF
+)
+eq "$(quote_squote "/tmp/a b/it's")" "$want_quote" "single quote"
+
+HOME=$tmp/pathhome
+SHELL=/bin/zsh
+PATH=/usr/bin:/bin
+mkdir -p "$HOME"
+msg=$(path_hint "$HOME/go/bin/squad")
+eq "$(grep -F "# squad-path: $HOME/go/bin" "$HOME/.zshenv")" "# squad-path: $HOME/go/bin" "zshenv marker"
+if ! grep -F "export PATH='$HOME/go/bin':" "$HOME/.zshenv" >/dev/null; then
+	fail "zshenv should export the install folder: $(cat "$HOME/.zshenv")"
+fi
+case $msg in
+*"$HOME/.zshenv"*) ;;
+*) fail "hint should name .zshenv: $msg" ;;
+esac
+msg2=$(path_hint "$HOME/go/bin/squad")
+eq "$msg2" "" "second path hint is quiet"
+eq "$(grep -c -F '# squad-path:' "$HOME/.zshenv")" "1" "one path marker"
+
+HOME=$tmp/pathhome-on
+SHELL=/bin/zsh
+mkdir -p "$HOME/go/bin"
+PATH="$HOME/go/bin:/usr/bin"
+msg=$(path_hint "$HOME/go/bin/squad")
+eq "$msg" "" "already on PATH is quiet"
+if [ -e "$HOME/.zshenv" ]; then
+	fail "a folder already on PATH must not be written again"
+fi
+
+HOME=$tmp/pathhome-space
+SHELL=/bin/zsh
+PATH=/usr/bin:/bin
+mkdir -p "$HOME/my bin"
+path_hint "$HOME/my bin/squad" >/dev/null
+if ! grep -F "export PATH='$HOME/my bin':" "$HOME/.zshenv" >/dev/null; then
+	fail "a folder with a space must be quoted: $(cat "$HOME/.zshenv")"
+fi
+
+HOME=$tmp/pathhome-bash
+SHELL=/bin/bash
+PATH=/usr/bin:/bin
+mkdir -p "$HOME"
+path_hint "$HOME/go/bin/squad" >/dev/null
+if [ ! -f "$HOME/.bashrc" ] || [ ! -f "$HOME/.bash_profile" ]; then
+	fail "bash should update .bashrc and .bash_profile"
+fi
+printf '%s\n' '. "$HOME/.bashrc"' >"$HOME/.bash_profile"
+# The profile now sources bashrc, so a later folder is written only there.
+path_hint "$HOME/other/bin/squad" >/dev/null
+if ! grep -F "# squad-path: $HOME/other/bin" "$HOME/.bashrc" >/dev/null; then
+	fail "bashrc should gain the second folder"
+fi
+if grep -F "# squad-path: $HOME/other/bin" "$HOME/.bash_profile" >/dev/null; then
+	fail "a profile that sources bashrc must not gain a second copy"
+fi
+
+HOME=$tmp/pathhome-fish
+SHELL=/usr/local/bin/fish
+PATH=/usr/bin:/bin
+mkdir -p "$HOME"
+path_hint "$HOME/go/bin/squad" >/dev/null
+if ! grep -F "fish_add_path --prepend '$HOME/go/bin'" "$HOME/.config/fish/config.fish" >/dev/null; then
+	fail "fish config should prepend the folder: $(cat "$HOME/.config/fish/config.fish")"
+fi
+
+HOME=$tmp/pathhome-sh
+SHELL=/bin/dash
+PATH=/usr/bin:/bin
+mkdir -p "$HOME"
+path_hint "$HOME/go/bin/squad" >/dev/null
+if [ ! -f "$HOME/.profile" ]; then
+	fail "an unknown shell should update .profile"
+fi
+
+PATH=$old_path
+HOME=$old_home
+SHELL=$old_shell
+if [ -n "$old_zdot" ]; then
+	ZDOTDIR=$old_zdot
+fi
+
 printf 'done\n'

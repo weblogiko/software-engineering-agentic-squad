@@ -49,7 +49,7 @@ wget -qO install.sh https://raw.githubusercontent.com/weblogiko/software-enginee
 sh install.sh
 ```
 
-`squad version` prints the release it installed. The binary goes in `$GOBIN` if that is set, otherwise `$(go env GOPATH)/bin` when Go is installed, otherwise `~/go/bin`. That directory has to be on your `PATH`. Run the script again to update. What an update does to a scheduled Sweep, and how to pin a version, is under [Install details](#install-details).
+`squad version` prints the release it installed. The binary goes in `$GOBIN` if that is set, otherwise `$(go env GOPATH)/bin` when Go is installed, otherwise `~/go/bin`. If that folder is not already on your `PATH`, the script adds it to your shell startup file. Open a new terminal, then run `squad`. Run the script again to update. What an update does to a scheduled Sweep, and how to pin a version, is under [Install details](#install-details).
 
 ## What it does
 
@@ -192,7 +192,7 @@ For scripts there is a non-interactive form: `squad init --non-interactive --tok
 
 The commands for each system are in [Install](#install).
 
-The script downloads the latest GitHub release and installs `squad` into the Go bin folder: `$GOBIN` if it is set, otherwise `$(go env GOPATH)/bin` when Go is installed, otherwise `~/go/bin`. That directory has to be on your `PATH`.
+The script downloads the latest GitHub release and installs `squad` into the Go bin folder: `$GOBIN` if it is set, otherwise `$(go env GOPATH)/bin` when Go is installed, otherwise `~/go/bin`. If that folder is not already on your `PATH`, the script adds it to your shell startup file (`~/.zshenv` for zsh, `~/.bashrc` for bash, the fish config for fish). Open a new terminal, then run `squad`.
 
 Run the script again to update. It replaces the binary a scheduled Sweep runs, any other `squad` binary already in the Go bin folder or on `PATH`, and any other file shipped beside `squad` in the release archive. `~/.squad` and the schedule are left as they are. If that scheduled binary cannot be replaced, the install stops instead of leaving the Sweep on the old file. A Sweep that is already running finishes on the copy it started with. `--dir` writes only that directory, so a trial install does not touch the binary the Sweep runs.
 
