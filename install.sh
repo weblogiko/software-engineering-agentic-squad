@@ -7,7 +7,8 @@
 # replaces that file, any other squad binary already in the Go bin folder
 # or on PATH, and every other file the release archive contains next to
 # them. When nothing is installed yet, the binary goes in the Go bin
-# folder: $GOBIN, $(go env GOPATH)/bin, or ~/go/bin.
+# folder: $GOBIN, $(go env GOPATH)/bin, or ~/go/bin. If that folder is
+# not already on PATH, it is added to the shell startup file.
 #
 #   curl -fsSL https://raw.githubusercontent.com/weblogiko/software-engineering-agentic-squad/main/install.sh | sh
 #   sh install.sh --version v1.2.3 --dir "$HOME/go/bin"
@@ -35,8 +36,9 @@ the binary a scheduled Sweep runs, any other squad binary already in that
 folder or on PATH, and any other file shipped in the release archive.
 
 Running it again updates an existing install. ~/.squad and the schedule
-are left as they are. If the scheduled binary cannot be replaced, the
-install stops instead of leaving that Sweep on the old file.
+are left as they are. If the install folder is not already on PATH, it
+is added to the shell startup file. If the scheduled binary cannot be
+replaced, the install stops instead of leaving that Sweep on the old file.
 
   --version v1.2.3   install this release instead of the latest
   --dir DIR          install DIR/squad instead of the default location
@@ -512,12 +514,96 @@ $list
 EOF
 }
 
+# quote_squote prints $1 wrapped in single quotes, safe for a shell startup file.
+quote_squote() {
+	rest=$1
+	printf '%s' "'"
+	while :; do
+		case $rest in
+		*\'*)
+			printf '%s' "${rest%%\'*}"
+			printf '%s' "'\\''"
+			rest=${rest#*\'}
+			;;
+		*)
+			printf '%s' "$rest"
+			break
+			;;
+		esac
+	done
+	printf '%s' "'"
+}
+
+# append_path adds dir to PATH from a shell startup file, once.
+# kind is sh or fish. A file that already has this dir is left as it is.
+append_path() {
+	file=$1
+	dir=$2
+	kind=$3
+	if [ -f "$file" ] && grep -F "# squad-path: ${dir}" "$file" >/dev/null 2>&1; then
+		return 0
+	fi
+	case $kind in
+	fish)
+		case $dir in
+		*\'*)
+			printf 'Add %s to PATH to run squad.\n' "$dir"
+			return 0
+			;;
+		esac
+		;;
+	esac
+	mkdir -p "$(dirname "$file")" || {
+		printf 'Add %s to PATH to run squad.\n' "$dir"
+		return 0
+	}
+	q=$(quote_squote "$dir")
+	{
+		printf '\n# squad-path: %s\n' "$dir"
+		if [ "$kind" = fish ]; then
+			printf 'fish_add_path --prepend %s\n' "$q"
+		else
+			printf 'export PATH=%s:"$PATH"\n' "$q"
+		fi
+	} >>"$file" || {
+		printf 'Add %s to PATH to run squad.\n' "$dir"
+		return 0
+	}
+	printf 'Added %s to PATH in %s. Open a new terminal to run squad.\n' "$dir" "$file"
+}
+
+# persist_path remembers dir for the user's login shell. The installer
+# itself cannot change the shell that launched it.
+persist_path() {
+	dir=$1
+	shell=${SHELL:-}
+	case $shell in
+	*/zsh)
+		append_path "${ZDOTDIR:-$HOME}/.zshenv" "$dir" sh
+		;;
+	*/bash)
+		append_path "$HOME/.bashrc" "$dir" sh
+		profile=$HOME/.bash_profile
+		if [ -f "$profile" ] && grep -F '.bashrc' "$profile" >/dev/null 2>&1; then
+			return 0
+		fi
+		append_path "$profile" "$dir" sh
+		;;
+	*/fish)
+		append_path "$HOME/.config/fish/config.fish" "$dir" fish
+		;;
+	*)
+		append_path "$HOME/.profile" "$dir" sh
+		;;
+	esac
+}
+
 path_hint() {
 	dir=$(dirname "$1")
 	case ":${PATH}:" in
-	*":${dir}:"*) ;;
-	*) printf 'Add %s to PATH to run squad.\n' "$dir" ;;
+	*":${dir}:"*) return 0 ;;
 	esac
+	persist_path "$dir"
 }
 
 # curl_gh downloads from GitHub and gives up if the connection stalls.
