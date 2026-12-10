@@ -457,6 +457,30 @@ func TestNeedsHumanClearMatchesTheTicketWhateverItsCase(t *testing.T) {
 	}
 }
 
+func TestNeedsHumanPageGroupsACappedTicketWhateverItsCase(t *testing.T) {
+	h := newHarness(t)
+	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 2 })
+	sw := h.sweep()
+	failN(h, sw, "Acme/API#1", 1)
+	failN(h, sw, "acme/api#1", 1)
+	items, err := h.s.NeedsHuman()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var capped int
+	for _, it := range items {
+		if it.Source == "Retry cap reached" && (it.Ticket == "Acme/API#1" || it.Ticket == "acme/api#1") {
+			capped++
+			if it.Count != 2 || it.Reason != "boom" {
+				t.Fatalf("%+v", it)
+			}
+		}
+	}
+	if capped != 1 {
+		t.Fatalf("the two spellings are one Ticket: %+v", items)
+	}
+}
+
 func TestClearCountsAFailureInTheSameSecond(t *testing.T) {
 	h := newHarness(t)
 	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 2 })

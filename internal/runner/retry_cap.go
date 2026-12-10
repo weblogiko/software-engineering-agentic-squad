@@ -17,7 +17,7 @@ import (
 // to read. A comment that fails puts the card back, so the next Sweep tries
 // this hand-off again.
 func (s *Sweep) handoffRetryCap(ctx context.Context, sweepID, ticket, agent, detail string) {
-	if s.handed[ticket] {
+	if ticketKnown(s.handed, ticket) {
 		return
 	}
 	gh, board, cfg := s.workGH, s.workBoard, s.workCfg
@@ -83,7 +83,7 @@ func (s *Sweep) handoffRetryCap(ctx context.Context, sweepID, ticket, agent, det
 		}
 		s.say("  [warn] %s: could not comment on the retry cap", ticket)
 		if moved {
-			s.moveBackTo(wctx, gh, board, item.ID, item.Status)
+			s.restoreUnlessMoved(wctx, gh, board, ticket, item.ID, item.Status, col)
 		}
 		return
 	}
@@ -91,9 +91,40 @@ func (s *Sweep) handoffRetryCap(ctx context.Context, sweepID, ticket, agent, det
 	if strings.TrimSpace(msg) == "" {
 		msg = "the retry cap was reached; a human must look at this Ticket"
 	}
-	s.event(ctx, EventTicketNeedsHuman, sweepID, ticket, msg)
+	if err := s.event(ctx, EventTicketNeedsHuman, sweepID, ticket, msg); err != nil {
+		if s.Log != nil {
+			s.Log.Warn("needs human", "ticket", ticket, "err", err)
+		}
+		s.say("  [warn] %s: the Hub did not record that the card is in Needs Human, so its failure streak stays open", ticket)
+		return
+	}
 	s.markHanded(ticket)
 	s.say("  [needs-human] %s: retry cap, the card is in Needs Human", ticket)
+}
+
+// restoreUnlessMoved puts the card back in previous when the comment that
+// justified the move did not post. A person may have moved it while that
+// request was in flight; that newer column stands. When the Board cannot be
+// read, the card goes back, which is the outcome a failed comment promises.
+func (s *Sweep) restoreUnlessMoved(ctx context.Context, gh *github.Client, board *github.Project, ticket, itemID, previous, needsHuman string) {
+	s.snap.ok = false
+	items, err := s.boardNow(ctx, gh, board)
+	if err != nil {
+		s.moveBackTo(ctx, gh, board, itemID, previous)
+		return
+	}
+	for _, it := range items {
+		if it.ID != itemID {
+			continue
+		}
+		if it.Status != needsHuman {
+			s.say("  [warn] %s: left the card where it is: a person moved it while the comment was posting", ticket)
+			return
+		}
+		s.moveBackTo(ctx, gh, board, itemID, previous)
+		return
+	}
+	s.moveBackTo(ctx, gh, board, itemID, previous)
 }
 
 // moveBackTo puts a card back in the column it left when the comment that

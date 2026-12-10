@@ -86,6 +86,68 @@ func TestRetryCapLeavesACardWhenTheColumnIsMissing(t *testing.T) {
 	}
 }
 
+func TestRetryCapDoesNotClaimAHandoffTheHubRejected(t *testing.T) {
+	r := newPMRig(t, `{"decision":"refine","summary":"- x"}`)
+	if err := r.pm.GH.MoveItem(context.Background(), r.proj, r.job.ItemID, "Ready"); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(api.ErrorBody{Error: api.ErrBadRequest})
+	}))
+	t.Cleanup(srv.Close)
+	hub, err := NewHubClient(srv.Listener.Addr().String(), secrets.New("s"), srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	s := &Sweep{
+		Hub: hub, Out: &out, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		workGH: r.pm.GH, workBoard: &r.proj,
+		workCfg: api.ConfigBody{Board: &api.BoardRef{Columns: r.job.Columns}},
+	}
+	s.handoffRetryCap(context.Background(), "sw", "acme/api#1", "reviewer", "3 failed attempts in a row")
+	if r.status(1) != "Needs Human" || len(r.repo.Issues[0].Comments) != 1 {
+		t.Fatalf("status %q comments %d", r.status(1), len(r.repo.Issues[0].Comments))
+	}
+	if s.handed["acme/api#1"] || strings.Contains(out.String(), "[needs-human]") || !strings.Contains(out.String(), "failure streak stays open") {
+		t.Fatalf("handed %v\n%s", s.handed["acme/api#1"], out.String())
+	}
+}
+
+func TestRetryCapLeavesACardAPersonMovedDuringTheComment(t *testing.T) {
+	r := newPMRig(t, `{"decision":"refine","summary":"- x"}`)
+	if err := r.pm.GH.MoveItem(context.Background(), r.proj, r.job.ItemID, "Ready"); err != nil {
+		t.Fatal(err)
+	}
+	r.fake.IssueCommentStatus = func(number int) int {
+		p := r.fake.Projects[0]
+		var ready string
+		for _, o := range p.Options {
+			if o.Name == "In Progress" {
+				ready = o.ID
+			}
+		}
+		for i := range p.Cards {
+			if p.Cards[i].Number == number {
+				p.Cards[i].StatusID = ready
+			}
+		}
+		return http.StatusInternalServerError
+	}
+	s, events := retryCapSweep(t, r)
+	var out bytes.Buffer
+	s.Out = &out
+	s.handoffRetryCap(context.Background(), "sw", "acme/api#1", "reviewer", "3 failed attempts in a row")
+	if r.status(1) != "In Progress" {
+		t.Fatalf("status %q, the person's column must stand", r.status(1))
+	}
+	if len(r.repo.Issues[0].Comments) != 0 || s.handed["acme/api#1"] || len(*events) != 0 || !strings.Contains(out.String(), "a person moved it") {
+		t.Fatalf("comments %d handed %v events %d\n%s", len(r.repo.Issues[0].Comments), s.handed["acme/api#1"], len(*events), out.String())
+	}
+}
+
 func TestRetryCapWhenTheCardIsNotOnTheBoard(t *testing.T) {
 	r := newPMRig(t, `{"decision":"refine","summary":"- x"}`)
 	s, events := retryCapSweep(t, r)
@@ -162,7 +224,8 @@ func TestWithRunRetryCapHandsTheTicketOverAndDoesNotStartTheAgent(t *testing.T) 
 		t.Fatalf("%s", out.String())
 	}
 	// A later ask in the same Sweep must not start a Run: the hand-off closed the streak.
-	status, stop = s.withRun(context.Background(), "sw", "acme/api#1", "acme/api", "reviewer", "m", func(context.Context, string) (api.RunFinishRequest, string, error) {
+	// A different spelling of the repo is still that Ticket.
+	status, stop = s.withRun(context.Background(), "sw", "Acme/API#1", "Acme/API", "reviewer", "m", func(context.Context, string) (api.RunFinishRequest, string, error) {
 		t.Fatal("the Agent ran after the hand-off")
 		return api.RunFinishRequest{}, "", nil
 	})

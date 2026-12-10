@@ -529,9 +529,10 @@ func (s *Sweep) withRun(ctx context.Context, sweepID, ticket, repo, agent, model
 	if s.Workers != nil && s.Workers.Platform != "" {
 		platformName = s.Workers.Platform
 	}
-	if s.handed[ticket] {
+	if ticketKnown(s.handed, ticket) {
 		// This Sweep already handed the Ticket to a human. Asking again would
-		// succeed: that hand-off closed the failure streak.
+		// succeed: that hand-off closed the failure streak. The repo's letter
+		// case is not a different Ticket.
 		s.say("  [skip] %s %s: this Sweep already handed it to a human", agent, ticket)
 		return "", false
 	}

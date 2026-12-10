@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/api"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/dispatch"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/github"
 )
@@ -39,6 +40,17 @@ func TestCandidatesMatchARepoWhateverItsLetterCase(t *testing.T) {
 	want := []dispatch.Candidate{{Ref: "Acme/API#1", Stage: "Needs Human", Stack: "go", NeedsHuman: true}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestConfiguredRepoMatchesWhateverItsLetterCase(t *testing.T) {
+	name, stack := configuredRepo([]api.RepoRef{{FullName: "acme/api", Stack: "go"}}, "Acme/API")
+	if name != "acme/api" || stack != "go" {
+		t.Fatalf("name %q stack %q", name, stack)
+	}
+	name, stack = configuredRepo([]api.RepoRef{{FullName: "acme/api", Stack: "go"}}, "other/repo")
+	if name != "other/repo" || stack != "" {
+		t.Fatalf("unknown repo: name %q stack %q", name, stack)
 	}
 }
 

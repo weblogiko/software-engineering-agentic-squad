@@ -29,6 +29,18 @@ func ticketKnown(set map[string]bool, key string) bool {
 	return false
 }
 
+// configuredRepo is the repo as config spells it, and that repo's stack.
+// A Board card can spell the same repo with different letter case. An unknown
+// repo comes back as itself, with an empty stack.
+func configuredRepo(repos []api.RepoRef, repo string) (name, stack string) {
+	for _, r := range repos {
+		if strings.EqualFold(r.FullName, repo) {
+			return r.FullName, r.Stack
+		}
+	}
+	return repo, ""
+}
+
 // candidatesFrom reduces the Board to what dispatch decisions need. Cards that
 // are not open issues of an active repo, or sit in a column no Stage maps to,
 // are left out: the squad ignores them (decision 23).
@@ -141,8 +153,8 @@ func (s *Sweep) dispatchTickets(ctx context.Context, sweepID string, gh *github.
 		case !strings.HasPrefix(e.Agent, dispatch.ImplementationPrefix):
 			continue
 		}
-		repo := dispatch.RepoOf(e.Ticket)
-		impl, _, err := s.Workers.For(repo, stacks[repo], gh)
+		repo, stack := configuredRepo(cfg.Repos, dispatch.RepoOf(e.Ticket))
+		impl, _, err := s.Workers.For(repo, stack, gh)
 		if err != nil {
 			s.say("  [skip] %s: %s", e.Ticket, oneLine(err.Error()))
 			continue
