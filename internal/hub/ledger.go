@@ -586,14 +586,12 @@ func (s *Store) AddEvent(actor string, e api.EventRequest) error {
 		}
 		if e.Kind == "ticket.needs-human" && e.Ticket != "" {
 			// A Sweep saw this Ticket's card in Needs Human. That closes
-			// every failure already stored for the Ticket, whichever Sweep
-			// the Runs belong to and whether the reporting Sweep is still
-			// running. Filtering on the reporting Sweep's clock left the
-			// streak open after the card had been in the column. A failure
-			// recorded after this report still counts: its rowid is higher.
-			// The conflict clause keeps the further mark.
+			// every failure already stored for the Ticket. A Run that is
+			// still going is left out of the mark: when it later fails,
+			// that failure counts, because its rowid is higher. The
+			// conflict clause keeps the further mark.
 			var boundary int64
-			if err := tx.QueryRow(`SELECT COALESCE(max(rowid), 0) FROM runs WHERE lower(ticket) = lower(?)`, e.Ticket).Scan(&boundary); err != nil {
+			if err := tx.QueryRow(`SELECT COALESCE(max(rowid), 0) FROM runs WHERE lower(ticket) = lower(?) AND status != 'running'`, e.Ticket).Scan(&boundary); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(`INSERT INTO retry_clears(ticket, cleared_at, after_rowid) VALUES (?, ?, ?)

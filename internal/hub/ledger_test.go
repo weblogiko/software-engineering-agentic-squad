@@ -576,6 +576,30 @@ func TestClearCountsAFailureInTheSameSecond(t *testing.T) {
 	}
 }
 
+func TestRunThatFailsAfterNeedsHumanStillCounts(t *testing.T) {
+	h := newHarness(t)
+	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 2 })
+	sw := h.sweep()
+	failN(h, sw, "o/r#1", 1)
+	code, out := h.startRun(sw, "o/r#1")
+	if code != 201 {
+		t.Fatalf("in flight: %d %v", code, out)
+	}
+	id := out["id"].(string)
+	if err := h.s.AddEvent("runner", api.EventRequest{
+		Kind: "ticket.needs-human", SweepID: sw, Ticket: "o/r#1", Message: "the card is in Needs Human",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if c, o := h.call("POST", "/runs/"+id+"/finish", api.RunFinishRequest{Status: api.RunFailed, Error: "boom"}); c != 200 {
+		t.Fatalf("finish: %d %v", c, o)
+	}
+	code, out = h.startRun(sw, "o/r#1")
+	if code != 201 || out["attempt"] != float64(2) {
+		t.Fatalf("a failure that finishes after the report must count: %d %v", code, out)
+	}
+}
+
 func TestLaterNeedsHumanReportClosesFailuresSinceThePreviousOne(t *testing.T) {
 	h := newHarness(t)
 	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 3 })

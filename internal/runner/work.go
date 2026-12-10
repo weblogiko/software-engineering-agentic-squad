@@ -389,28 +389,31 @@ func (s *Sweep) work(ctx context.Context, sweepID string, gh *github.Client, boa
 
 // noteNeedsHuman tells the Hub about every issue card already in Needs Human.
 // That report closes the Ticket's failure streak, so a Sweep that fetched the
-// Board and launches no Agent still posts it. A closed issue counts, and so
-// does a repo that is not active: the column is what a human did.
+// Board and launches no Agent still posts it. A closed issue is reported, and
+// so is a repo that is not active. The returned set is only the open issues:
+// that is what stops work on an open pull request. A closed issue does not.
 func (s *Sweep) noteNeedsHuman(ctx context.Context, sweepID string, cfg api.ConfigBody, items []github.Item, _ []string) map[string]bool {
 	needsHuman := map[string]bool{}
 	columns := map[string]string{}
 	if cfg.Board != nil {
 		columns = cfg.Board.Columns
 	}
-	for _, ref := range needsHumanRefs(items, columns) {
-		// The card counts as Needs Human for this Sweep either way: Agents
-		// leave it alone. The failure streak closes only when the Hub accepts
-		// the report. The fetch summary's "Needs Human N" line is only a
-		// column count and does not do this.
-		needsHuman[ref] = true
-		if err := s.event(ctx, EventTicketNeedsHuman, sweepID, ref, "the card is in Needs Human"); err != nil {
+	for _, c := range needsHumanRefs(items, columns) {
+		// An open card counts as Needs Human for this Sweep either way:
+		// Agents leave it alone. The failure streak closes only when the Hub
+		// accepts the report. The fetch summary's "Needs Human N" line is
+		// only a column count and does not do this.
+		if c.open {
+			needsHuman[c.ref] = true
+		}
+		if err := s.event(ctx, EventTicketNeedsHuman, sweepID, c.ref, "the card is in Needs Human"); err != nil {
 			if s.Log != nil {
-				s.Log.Warn("needs human", "ticket", ref, "err", err)
+				s.Log.Warn("needs human", "ticket", c.ref, "err", err)
 			}
-			s.say("  [warn] %s: the Hub did not record that the card is in Needs Human, so its failure streak stays open", ref)
+			s.say("  [warn] %s: the Hub did not record that the card is in Needs Human, so its failure streak stays open", c.ref)
 			continue
 		}
-		s.say("  [needs-human] %s: the card is in Needs Human", ref)
+		s.say("  [needs-human] %s: the card is in Needs Human", c.ref)
 	}
 	return needsHuman
 }
