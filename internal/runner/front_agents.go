@@ -313,9 +313,17 @@ func (s *Sweep) architectOn(cfg api.ConfigBody) bool {
 // Needs Human, so the Hub's Needs Human page lists it. Counts and the ref
 // only: no Agent text.
 func (s *Sweep) ticketNeedsHuman(ctx context.Context, sweepID, ticket string, moved bool) {
-	if moved {
-		s.event(ctx, EventTicketNeedsHuman, sweepID, ticket, "an Agent moved the Ticket to Needs Human")
+	if !moved {
+		return
 	}
+	if err := s.event(ctx, EventTicketNeedsHuman, sweepID, ticket, "an Agent moved the Ticket to Needs Human"); err != nil {
+		if s.Log != nil {
+			s.Log.Warn("needs human", "ticket", ticket, "err", err)
+		}
+		s.say("  [warn] %s: the Hub did not record that the card is in Needs Human, so its failure streak stays open", ticket)
+		return
+	}
+	s.say("  [needs-human] %s: the card is in Needs Human", ticket)
 }
 
 // EventTicketNeedsHuman is the Hub event for a Ticket in Needs Human, as

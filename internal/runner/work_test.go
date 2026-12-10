@@ -242,6 +242,38 @@ func TestNoteNeedsHumanAnnouncesWhenNoAgentRuns(t *testing.T) {
 	}
 }
 
+func TestNoteNeedsHumanClosesACardTheSummaryCounts(t *testing.T) {
+	var tickets []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var e api.EventRequest
+		if err := json.NewDecoder(r.Body).Decode(&e); err != nil {
+			t.Error(err)
+		}
+		tickets = append(tickets, e.Ticket)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	hub, err := NewHubClient(srv.Listener.Addr().String(), secrets.New("s"), srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Sweep{Hub: hub, Out: io.Discard, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	cfg := api.ConfigBody{Board: &api.BoardRef{Columns: map[string]string{"Needs Human": "Needs Human"}}}
+	items := []github.Item{
+		{Type: "ISSUE", State: "CLOSED", Repo: "acme/api", Number: 1, Status: "Needs Human"},
+		{Type: "issue", State: "OPEN", Repo: "other/repo", Number: 2, Status: "Needs Human"},
+		{Type: "PULL_REQUEST", State: "OPEN", Repo: "acme/api", Number: 3, Status: "Needs Human"},
+		{Type: "ISSUE", State: "OPEN", Repo: "acme/api", Number: 4, Status: "To Do"},
+	}
+	got := s.noteNeedsHuman(context.Background(), "sw", cfg, items, nil)
+	if !got["acme/api#1"] || !got["other/repo#2"] || got["acme/api#3"] || got["acme/api#4"] {
+		t.Fatalf("map: %v", got)
+	}
+	if strings.Join(tickets, ",") != "acme/api#1,other/repo#2" {
+		t.Fatalf("events: %v", tickets)
+	}
+}
+
 func TestNoteNeedsHumanWarnsWhenTheHubRejectsTheReport(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

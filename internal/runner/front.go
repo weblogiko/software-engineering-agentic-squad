@@ -41,6 +41,36 @@ func configuredRepo(repos []api.RepoRef, repo string) (name, stack string) {
 	return repo, ""
 }
 
+// needsHumanRefs lists issue cards sitting in Needs Human. The fetch summary
+// counts every card in that column, including a closed issue and a repo that
+// is not active. Those still close the failure streak: the column is what a
+// human did, and a Sweep that only printed the count used to leave it open.
+// Pull requests and drafts are left out; they are not the Ticket key the
+// retry cap counts.
+func needsHumanRefs(items []github.Item, columns map[string]string) []string {
+	stageOf := map[string]string{}
+	for st, col := range columns {
+		stageOf[col] = st
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, it := range items {
+		if !strings.EqualFold(it.Type, "ISSUE") || it.Repo == "" || it.Number <= 0 {
+			continue
+		}
+		if stageOf[it.Status] != "Needs Human" {
+			continue
+		}
+		ref := ticketRef(it)
+		if seen[strings.ToLower(ref)] {
+			continue
+		}
+		seen[strings.ToLower(ref)] = true
+		out = append(out, ref)
+	}
+	return out
+}
+
 // candidatesFrom reduces the Board to what dispatch decisions need. Cards that
 // are not open issues of an active repo, or sit in a column no Stage maps to,
 // are left out: the squad ignores them (decision 23).

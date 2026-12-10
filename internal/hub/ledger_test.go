@@ -457,30 +457,34 @@ func TestNeedsHumanClearMatchesTheTicketWhateverItsCase(t *testing.T) {
 	}
 }
 
-func TestUnknownSweepDoesNotCloseTheStreak(t *testing.T) {
+func TestNeedsHumanReportClosesTheStreakWhateverTheSweep(t *testing.T) {
 	h := newHarness(t)
 	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 2 })
 	sw := h.sweep()
 	failN(h, sw, "o/r#1", 2)
+	// The report is what closes the streak. A Sweep id the ledger does not
+	// know still means the card was in Needs Human.
 	if err := h.s.AddEvent("runner", api.EventRequest{
 		Kind: "ticket.needs-human", SweepID: "sw_missing", Ticket: "o/r#1", Message: "the card is in Needs Human",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if code, out := h.startRun(sw, "o/r#1"); code != 409 || out["reason"] != api.ReasonRetryCap {
-		t.Fatalf("an unknown Sweep must not close the streak: %d %v", code, out)
+	if code, out := h.startRun(sw, "o/r#1"); code != 201 || out["attempt"] != float64(1) {
+		t.Fatalf("a Needs Human report must close the streak: %d %v", code, out)
 	}
 }
 
-func TestFinishedSweepDoesNotClearASweepRecordedLaterInTheSameSecond(t *testing.T) {
+func TestNeedsHumanReportClosesFailuresRecordedOnALaterSweep(t *testing.T) {
 	h := newHarness(t)
-	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 2 })
+	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 3 })
 	sw1 := h.sweep()
 	if c, o := h.call("POST", "/sweeps/"+sw1+"/finish", api.SweepFinishRequest{Status: "finished"}); c != 200 {
 		t.Fatalf("finish sweep: %d %v", c, o)
 	}
 	sw2 := h.sweep()
-	failN(h, sw2, "o/r#1", 2)
+	failN(h, sw2, "o/r#1", 3)
+	// The failures sit on a Sweep recorded after the one that reports the
+	// column, in the same second. The card was in Needs Human. The streak closes.
 	if _, err := h.s.db.Exec(`UPDATE sweeps SET started_at = (SELECT started_at FROM sweeps WHERE id = ?) WHERE id = ?`, sw1, sw2); err != nil {
 		t.Fatal(err)
 	}
@@ -489,8 +493,8 @@ func TestFinishedSweepDoesNotClearASweepRecordedLaterInTheSameSecond(t *testing.
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if code, out := h.startRun(sw2, "o/r#1"); code != 409 || out["reason"] != api.ReasonRetryCap {
-		t.Fatalf("a Sweep recorded later in the same second must keep its failures: %d %v", code, out)
+	if code, out := h.startRun(sw2, "o/r#1"); code != 201 || out["attempt"] != float64(1) {
+		t.Fatalf("Needs Human must close failures stored under a later Sweep: %d %v", code, out)
 	}
 }
 
@@ -572,7 +576,7 @@ func TestClearCountsAFailureInTheSameSecond(t *testing.T) {
 	}
 }
 
-func TestStaleNeedsHumanReportDoesNotEraseNewerFailures(t *testing.T) {
+func TestLaterNeedsHumanReportClosesFailuresSinceThePreviousOne(t *testing.T) {
 	h := newHarness(t)
 	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 3 })
 	sw1 := h.sweep()
@@ -601,8 +605,8 @@ func TestStaleNeedsHumanReportDoesNotEraseNewerFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out = h.startRun(sw2, "o/r#1")
-	if code != 201 || out["attempt"] != float64(2) {
-		t.Fatalf("a late report from the older Sweep must not restart the count: %d %v", code, out)
+	if code != 201 || out["attempt"] != float64(1) {
+		t.Fatalf("a later Needs Human report must close the failures stored since the previous one: %d %v", code, out)
 	}
 }
 
