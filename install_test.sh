@@ -81,7 +81,24 @@ dest=$(choose_dest "$tmp/home" "" 2>"$err")
 eq "$dest" "$sched" "plist destination"
 eq "$(cat "$err")" "" "plist is quiet"
 
-# A path the user cannot replace falls back to ~/go/bin.
+# An update also replaces any other squad binary already on the machine.
+mkdir -p "$tmp/home/go/bin" "$tmp/pathbin"
+printf 'old-go\n' >"$tmp/home/go/bin/squad"
+printf 'old-path\n' >"$tmp/pathbin/squad"
+squad_on_path() {
+	printf '%s\n' "$tmp/pathbin/squad"
+}
+got=$(install_targets "$tmp/home" "")
+eq "$got" "$sched
+$tmp/home/go/bin/squad
+$tmp/pathbin/squad" "every installed squad"
+squad_on_path() {
+	command -v squad 2>/dev/null || true
+}
+rm -f "$tmp/home/go/bin/squad" "$tmp/pathbin/squad"
+
+# A path the user cannot replace stops the install. A second copy would
+# leave the Sweep on the old binary.
 cat >"$tmp/home/Library/LaunchAgents/com.weblogiko.squad.sweep.plist" <<'EOF'
 <key>ProgramArguments</key>
 <array>
@@ -90,10 +107,25 @@ cat >"$tmp/home/Library/LaunchAgents/com.weblogiko.squad.sweep.plist" <<'EOF'
 </array>
 EOF
 refresh_schedule "$tmp/home" ""
-dest=$(choose_dest "$tmp/home" "" 2>"$err")
-eq "$dest" "$tmp/home/go/bin/squad" "unwritable schedule falls back"
+if (choose_dest "$tmp/home" "" 2>"$err"); then
+	fail "unwritable schedule should stop the install"
+fi
 if ! grep -q "/usr/bin/squad" "$err"; then
-	fail "missing schedule note: $(cat "$err")"
+	fail "missing refusal: $(cat "$err")"
+fi
+
+# A job whose binary path cannot be read stops the install too.
+cat >"$tmp/home/Library/LaunchAgents/com.weblogiko.squad.sweep.plist" <<'EOF'
+<key>ProgramArguments</key>
+<array>
+</array>
+EOF
+refresh_schedule "$tmp/home" ""
+if (choose_dest "$tmp/home" "" 2>"$err"); then
+	fail "an unreadable schedule should stop the install"
+fi
+if ! grep -q "could not be read" "$err"; then
+	fail "missing unreadable-schedule refusal: $(cat "$err")"
 fi
 
 rm "$tmp/home/Library/LaunchAgents/com.weblogiko.squad.sweep.plist"
@@ -156,12 +188,20 @@ if [ "$1" = version ]; then
 fi
 EOF
 chmod 755 "$tmp/src/squad"
+printf 'helper-new\n' >"$tmp/src/helper"
 name=squad_1.2.3_darwin_arm64.tar.gz
-tar -czf "$tmp/$name" -C "$tmp/src" squad
+tar -czf "$tmp/$name" -C "$tmp/src" squad helper
 hash=$(file_sha256 "$tmp/$name")
 printf '%s  %s\n' "$hash" "$name" >"$tmp/checksums.txt"
-install_from_archive "$tmp/$name" "$tmp/checksums.txt" "$name" "$tmp/installed/squad" "$tmp/unpacked"
+mkdir -p "$tmp/installed" "$tmp/also"
+printf 'helper-old\n' >"$tmp/installed/helper"
+printf 'helper-old\n' >"$tmp/also/helper"
+printf '%s\n' "$tmp/installed/squad" "$tmp/also/squad" >"$tmp/dests"
+install_from_archive "$tmp/$name" "$tmp/checksums.txt" "$name" "$tmp/unpacked" "$tmp/dests"
 eq "$("$tmp/installed/squad" version)" "squad 1.2.3" "installed version"
+eq "$(cat "$tmp/installed/helper")" "helper-new" "replaced helper"
+eq "$("$tmp/also/squad" version)" "squad 1.2.3" "second copy"
+eq "$(cat "$tmp/also/helper")" "helper-new" "second helper"
 if ! up_to_date "$tmp/installed/squad" "1.2.3"; then
 	fail "up_to_date should accept the installed binary"
 fi
@@ -170,12 +210,12 @@ if up_to_date "$tmp/installed/squad" "9.9.9"; then
 fi
 
 printf '0000000000000000000000000000000000000000000000000000000000000000  %s\n' "$name" >"$tmp/bad.txt"
-if (install_from_archive "$tmp/$name" "$tmp/bad.txt" "$name" "$tmp/nope/squad" "$tmp/unpacked2") >/dev/null 2>&1; then
+if (install_from_archive "$tmp/$name" "$tmp/bad.txt" "$name" "$tmp/unpacked2" "$tmp/dests") >/dev/null 2>&1; then
 	fail "checksum mismatch was accepted"
 fi
 
 printf 'abc  %s\n' "$name" >"$tmp/short.txt"
-if (install_from_archive "$tmp/$name" "$tmp/short.txt" "$name" "$tmp/nope/squad" "$tmp/unpacked3") >/dev/null 2>&1; then
+if (install_from_archive "$tmp/$name" "$tmp/short.txt" "$name" "$tmp/unpacked3" "$tmp/dests") >/dev/null 2>&1; then
 	fail "short checksum was accepted"
 fi
 

@@ -194,7 +194,7 @@ The commands for each system are in [Install](#install).
 
 The script downloads the latest GitHub release and installs `squad` into the Go bin folder: `$GOBIN` if it is set, otherwise `$(go env GOPATH)/bin` when Go is installed, otherwise `~/go/bin`. That directory has to be on your `PATH`.
 
-Run the script again to update. It replaces the binary only. `~/.squad` and the scheduled Sweep stay as they are. When a Sweep is already scheduled, the script replaces the binary that job runs, so the next Sweep uses the new version. A Sweep that is already running finishes on the copy it started with.
+Run the script again to update. It replaces the binary a scheduled Sweep runs, any other `squad` binary already in the Go bin folder or on `PATH`, and any other file shipped beside `squad` in the release archive. `~/.squad` and the schedule are left as they are. If that scheduled binary cannot be replaced, the install stops instead of leaving the Sweep on the old file. A Sweep that is already running finishes on the copy it started with. `--dir` writes only that directory, so a trial install does not touch the binary the Sweep runs.
 
 `sh install.sh --version v1.2.3` installs that release. `--dir DIR` writes `DIR/squad`.
 
@@ -265,5 +265,5 @@ Tests use fakes for GitHub, the Hub and the AI CLIs, so they need no network and
 | [`docs/spike/m1a-findings.md`](docs/spike/m1a-findings.md) | What the Claude and Cursor CLIs and GitHub Projects v2 actually do |
 | [`docs/m1a-skeleton-notes.md`](docs/m1a-skeleton-notes.md) | Details the skeleton settled |
 | `cmd/squad`, `internal/` | The `squad` binary and its packages |
-| [`install.sh`](install.sh) | Downloads the latest release into the Go bin folder, or updates the binary a scheduled Sweep already runs |
+| [`install.sh`](install.sh) | Downloads the latest release into the Go bin folder, or replaces the squad binary a scheduled Sweep already runs and any other squad binary already installed |
 | [`.goreleaser.yaml`](.goreleaser.yaml), [`.github/workflows/release.yml`](.github/workflows/release.yml) | Builds the release archives when a `v*` tag is pushed |
