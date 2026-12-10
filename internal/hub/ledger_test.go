@@ -457,6 +457,74 @@ func TestNeedsHumanClearMatchesTheTicketWhateverItsCase(t *testing.T) {
 	}
 }
 
+func TestUnknownSweepDoesNotCloseTheStreak(t *testing.T) {
+	h := newHarness(t)
+	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 2 })
+	sw := h.sweep()
+	failN(h, sw, "o/r#1", 2)
+	if err := h.s.AddEvent("runner", api.EventRequest{
+		Kind: "ticket.needs-human", SweepID: "sw_missing", Ticket: "o/r#1", Message: "the card is in Needs Human",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := h.startRun(sw, "o/r#1"); code != 409 || out["reason"] != api.ReasonRetryCap {
+		t.Fatalf("an unknown Sweep must not close the streak: %d %v", code, out)
+	}
+}
+
+func TestFinishedSweepDoesNotClearASweepRecordedLaterInTheSameSecond(t *testing.T) {
+	h := newHarness(t)
+	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 2 })
+	sw1 := h.sweep()
+	if c, o := h.call("POST", "/sweeps/"+sw1+"/finish", api.SweepFinishRequest{Status: "finished"}); c != 200 {
+		t.Fatalf("finish sweep: %d %v", c, o)
+	}
+	sw2 := h.sweep()
+	failN(h, sw2, "o/r#1", 2)
+	if _, err := h.s.db.Exec(`UPDATE sweeps SET started_at = (SELECT started_at FROM sweeps WHERE id = ?) WHERE id = ?`, sw1, sw2); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.s.AddEvent("runner", api.EventRequest{
+		Kind: "ticket.needs-human", SweepID: sw1, Ticket: "o/r#1", Message: "the card is in Needs Human",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := h.startRun(sw2, "o/r#1"); code != 409 || out["reason"] != api.ReasonRetryCap {
+		t.Fatalf("a Sweep recorded later in the same second must keep its failures: %d %v", code, out)
+	}
+}
+
+func TestRunningSweepClosesFailuresStoredUnderALaterSweep(t *testing.T) {
+	h := newHarness(t)
+	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 2 })
+	sw1 := h.sweep()
+	failN(h, sw1, "o/r#1", 2)
+	if c, o := h.call("POST", "/sweeps/"+sw1+"/finish", api.SweepFinishRequest{Status: "finished"}); c != 200 {
+		t.Fatalf("finish sweep: %d %v", c, o)
+	}
+	h.clk.advance(time.Second)
+	sw2 := h.sweep()
+	// The failures sit on a Sweep whose clock is ahead of the one reporting
+	// the column. A report that only walked Sweeps by start time would leave
+	// them in the streak.
+	if _, err := h.s.db.Exec(`INSERT INTO sweeps(id, started_at, status, lease_expires_at) VALUES ('sw_later', ?, 'finished', ?)`,
+		h.clk.now().Unix()+3600, h.clk.now().Unix()+3600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.s.db.Exec(`UPDATE runs SET sweep_id = 'sw_later' WHERE lower(ticket) = lower(?)`, "o/r#1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.s.AddEvent("runner", api.EventRequest{
+		Kind: "ticket.needs-human", SweepID: sw2, Ticket: "o/r#1", Message: "the card is in Needs Human",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, out := h.startRun(sw2, "o/r#1")
+	if code != 201 || out["attempt"] != float64(1) {
+		t.Fatalf("the running Sweep must close the streak: %d %v", code, out)
+	}
+}
+
 func TestNeedsHumanPageGroupsACappedTicketWhateverItsCase(t *testing.T) {
 	h := newHarness(t)
 	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 2 })

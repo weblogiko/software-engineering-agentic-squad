@@ -585,20 +585,31 @@ func (s *Store) AddEvent(actor string, e api.EventRequest) error {
 			return err
 		}
 		if e.Kind == "ticket.needs-human" && e.Ticket != "" {
-			// Runs from this Sweep and any Sweep that had already started. A
-			// report that arrives late, after a newer Sweep has failed, has a
-			// smaller boundary and the conflict clause leaves the mark where
-			// the newer report put it.
+			// A report from the Sweep that is still running closes every
+			// failure already stored for the Ticket. That Sweep is the one
+			// that saw the card in Needs Human, and no later Sweep has
+			// started: StartSweep abandons an expired lease before granting
+			// the next one. An unknown Sweep id does not close the streak.
+			// A report that arrives after its Sweep has finished covers Runs
+			// from Sweeps that started earlier, and from one recorded no
+			// later in the same second. It cannot erase a newer failure.
+			// The conflict clause keeps the further mark when a late
+			// report's boundary is smaller.
 			var boundary int64
 			if err := tx.QueryRow(`SELECT COALESCE(max(r.rowid), 0) FROM runs r
 				WHERE lower(r.ticket) = lower(?)
 				AND (
 					? = ''
+					OR EXISTS (SELECT 1 FROM sweeps WHERE id = ? AND status = 'running')
+					OR r.sweep_id IS NULL
+					OR r.sweep_id NOT IN (SELECT id FROM sweeps)
 					OR r.sweep_id IN (
-						SELECT id FROM sweeps
-						WHERE started_at <= (SELECT started_at FROM sweeps WHERE id = ?)
+						SELECT s.id FROM sweeps s
+						WHERE s.started_at < (SELECT started_at FROM sweeps WHERE id = ?)
+						   OR (s.started_at = (SELECT started_at FROM sweeps WHERE id = ?)
+						       AND s.rowid <= (SELECT rowid FROM sweeps WHERE id = ?))
 					)
-				)`, e.Ticket, e.SweepID, e.SweepID).Scan(&boundary); err != nil {
+				)`, e.Ticket, e.SweepID, e.SweepID, e.SweepID, e.SweepID, e.SweepID).Scan(&boundary); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(`INSERT INTO retry_clears(ticket, cleared_at, after_rowid) VALUES (?, ?, ?)
