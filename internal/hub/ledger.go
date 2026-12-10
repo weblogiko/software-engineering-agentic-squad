@@ -382,7 +382,11 @@ func (s *Store) StartRun(req api.RunStartRequest) (api.RunStartResponse, error) 
 			req.Ticket, req.Ticket).Scan(&failures); err != nil {
 			return err
 		}
-		if failures >= cfg.Body.RetryLimit {
+		// The PM reads every To Do card. A failed Card Run is handed to a human
+		// on the Board (the card moves to Needs Human and the Ticket is
+		// commented), so earlier failures must not stop the next read.
+		// "pm" is dispatch.AgentPM. Other agents keep the cap.
+		if req.Agent != "pm" && failures >= cfg.Body.RetryLimit {
 			return &Refusal{api.ReasonRetryCap, fmt.Sprintf("%d failed attempts in a row; a human must look at this Ticket", failures)}
 		}
 		if cfg.Body.BudgetDailyUSD > 0 {

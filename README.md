@@ -99,7 +99,7 @@ The stages are fixed by the system. Mandatory columns: **To Do, Refining, Ready,
 
 ### Failure handling
 
-- **Needs Human** is a column. Any agent that hits a limit (3 implementation/review rounds on one PR, 3 abandoned runs on a ticket, budget exceeded, unresolved disagreement) comments why it stopped and what decision it needs. Agents ignore the card until a human removes it.
+- **Needs Human** is a column. The PM reads every card still in **To Do** on each Sweep; earlier failed or abandoned PM runs do not stop that read. When a PM run fails, the card moves to **Needs Human** and the Ticket gets a comment with the error and the end of the transcript. Other limits still stop work: 3 implementation/review rounds on one PR, the retry cap on agents other than the PM, a budget, an unresolved disagreement. The comment says why it stopped and what a human needs to decide. Agents ignore the card until a human removes it.
 - **Waiting-for-reply** is derived: an agent asked a question and a human comment has not followed yet.
 - **Abandoned runs** (laptop slept, process died) are detected by heartbeat timeout, and the ticket becomes eligible again.
 - The **Sweep lock** and per-ticket claims are leases in the Hub's database.

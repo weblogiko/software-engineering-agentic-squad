@@ -213,7 +213,9 @@ func (pm *PM) Card(ctx context.Context, job CardJob) (CardResult, error) {
 	run.LogPath = filepath.Join(pm.LogDir, job.RunID+".jsonl")
 	res, err := launch(ctx, run, pm.Grok)
 	if err != nil {
-		return CardResult{}, err
+		// Keep the transcript path: a run that dies at startup still has an
+		// error and, sometimes, a log the failure comment can quote.
+		return CardResult{Run: res, Outcome: CardFailed, Detail: firstNonEmpty(res.Error, err.Error())}, err
 	}
 	out := CardResult{Run: res}
 	if res.Status != api.RunSucceeded {
