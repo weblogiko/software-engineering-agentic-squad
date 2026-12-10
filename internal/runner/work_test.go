@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -238,5 +239,29 @@ func TestNoteNeedsHumanAnnouncesWhenNoAgentRuns(t *testing.T) {
 	}
 	if len(bodies) != 1 || bodies[0].Kind != EventTicketNeedsHuman || bodies[0].Ticket != "acme/api#1" || bodies[0].SweepID != "sw" {
 		t.Fatalf("events: %+v", bodies)
+	}
+}
+
+func TestNoteNeedsHumanWarnsWhenTheHubRejectsTheReport(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(api.ErrorBody{Error: api.ErrBadRequest})
+	}))
+	t.Cleanup(srv.Close)
+	hub, err := NewHubClient(srv.Listener.Addr().String(), secrets.New("s"), srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	s := &Sweep{Hub: hub, Out: &out, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	cfg := api.ConfigBody{
+		Board: &api.BoardRef{Columns: map[string]string{"Needs Human": "Needs Human"}},
+		Repos: []api.RepoRef{{FullName: "acme/api"}},
+	}
+	items := []github.Item{{Type: "ISSUE", State: "OPEN", Repo: "acme/api", Number: 1, Status: "Needs Human"}}
+	got := s.noteNeedsHuman(context.Background(), "sw", cfg, items, []string{"acme/api"})
+	if !got["acme/api#1"] || !strings.Contains(out.String(), "failure streak stays open") {
+		t.Fatalf("map %v\n%s", got, out.String())
 	}
 }

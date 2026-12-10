@@ -46,7 +46,7 @@ Only authorised people count: the Runner's own login, and anyone GitHub reports 
 
 - A PR's trail window is the newest 30 comments by authorised people, so on a PR with a very long history the oldest Reviewer verdicts fall out of the round count; the 3-round cap is then counted over what is in the window.
 - The Architect gate on a PR does not see strangers' comments, even as context: its accepted list becomes instructions for the Implementation Agent.
-- A refused-by-the-Hub Ticket (retry cap, busy) still costs a few reads per Sweep; a Sweep re-reads at most 4 Tickets per Run it may start and leaves the rest for the next Sweep.
+- A Ticket the Hub refuses as busy still costs a few reads per Sweep. A retry cap moves the card to Needs Human on that Sweep, with a comment, so later Sweeps leave it alone. A Sweep re-reads at most 4 Tickets per Run it may start and leaves the rest for the next Sweep.
 - Review threads are not resolved by the Architect (our Reviewer posts conversation comments, not threads).
 - A PM split's "waiting" parent is not moved on automatically when the children finish.
 - Needs a live check against real GitHub for sub-issue and blocked-by behaviour and how soon a card move shows on the Board (the offline fake cannot prove either).

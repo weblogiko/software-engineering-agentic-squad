@@ -257,7 +257,7 @@ func (s *Sweep) workPRs(ctx context.Context, sweepID string, gh *github.Client, 
 			t, issue, ok := ticketOf(pr, d, viewer.Login, repo)
 			// A card a human put in Needs Human stops the squad's work on its PR
 			// too (CONTEXT.md: Agents ignore it until a human removes it).
-			dec := trail.Route(TrailPR(d, ok && needsHuman[t.Key]), viewer.Login, routeOpts...)
+			dec := trail.Route(TrailPR(d, ok && ticketKnown(needsHuman, t.Key)), viewer.Login, routeOpts...)
 			switch dec.Action {
 			case trail.ActNeedsHuman:
 				sum.NeedsHuman++
@@ -370,6 +370,11 @@ func (s *Sweep) maxRuns() int {
 func (s *Sweep) work(ctx context.Context, sweepID string, gh *github.Client, board *github.Project, cfg api.ConfigBody, items []github.Item, active []string) WorkSummary {
 	// The Board as read at the start of the Sweep stands until a Run starts.
 	s.snap, s.freshReads = boardSnapshot{items: items, ok: true}, 0
+	s.workGH, s.workBoard, s.workCfg, s.handed = gh, board, cfg, map[string]bool{}
+	defer func() {
+		s.workGH, s.workBoard, s.handed = nil, nil, nil
+		s.workCfg = api.ConfigBody{}
+	}()
 	// Tickets in Needs Human are announced to the Hub first, whatever else the
 	// Sweep does: the Hub's page lists a Ticket only while it keeps being
 	// announced, and a Sweep that spends its allowance on PR Runs must not make
@@ -396,18 +401,30 @@ func (s *Sweep) noteNeedsHuman(ctx context.Context, sweepID string, cfg api.Conf
 		columns = cfg.Board.Columns
 	}
 	for _, c := range candidatesFrom(items, columns, stacks, active) {
-		if c.NeedsHuman {
-			needsHuman[c.Ref] = true
-			s.event(ctx, EventTicketNeedsHuman, sweepID, c.Ref, "the card is in Needs Human")
+		if !c.NeedsHuman {
+			continue
 		}
+		// The card counts as Needs Human for this Sweep either way: Agents
+		// leave it alone. The failure streak closes only when the Hub accepts
+		// the report. The fetch summary's "Needs Human N" line is only a
+		// column count and does not do this.
+		needsHuman[c.Ref] = true
+		if err := s.event(ctx, EventTicketNeedsHuman, sweepID, c.Ref, "the card is in Needs Human"); err != nil {
+			if s.Log != nil {
+				s.Log.Warn("needs human", "ticket", c.Ref, "err", err)
+			}
+			s.say("  [warn] %s: the Hub did not record that the card is in Needs Human, so its failure streak stays open", c.Ref)
+			continue
+		}
+		s.say("  [needs-human] %s: the card is in Needs Human", c.Ref)
 	}
 	return needsHuman
 }
 
-func (s *Sweep) event(ctx context.Context, kind, sweepID, ticket, msg string) {
+func (s *Sweep) event(ctx context.Context, kind, sweepID, ticket, msg string) error {
 	ectx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	_ = s.Hub.Event(ectx, api.EventRequest{Kind: kind, SweepID: sweepID, Ticket: ticket, Message: oneLine(msg)})
+	return s.Hub.Event(ectx, api.EventRequest{Kind: kind, SweepID: sweepID, Ticket: ticket, Message: oneLine(msg)})
 }
 
 func (s *Sweep) runReview(ctx context.Context, sweepID string, rev *Reviewer, repo string, pr github.PR, d github.PRDetail, dec trail.Decision, t Ticket, thread []ThreadComment, self string) (status string, stop bool) {
@@ -512,11 +529,20 @@ func (s *Sweep) withRun(ctx context.Context, sweepID, ticket, repo, agent, model
 	if s.Workers != nil && s.Workers.Platform != "" {
 		platformName = s.Workers.Platform
 	}
+	if s.handed[ticket] {
+		// This Sweep already handed the Ticket to a human. Asking again would
+		// succeed: that hand-off closed the failure streak.
+		s.say("  [skip] %s %s: this Sweep already handed it to a human", agent, ticket)
+		return "", false
+	}
 	start, err := s.Hub.StartRun(ctx, api.RunStartRequest{SweepID: sweepID, Ticket: ticket, Repo: repo, Agent: agent, Platform: platformName, Model: model})
 	if err != nil {
 		var he *HubError
 		if errors.As(err, &he) && he.Body.Error == api.ErrRefused {
 			s.say("  [refused] %s %s: %s", agent, ticket, oneLine(he.Body.Reason+": "+he.Body.Detail))
+			if he.Body.Reason == api.ReasonRetryCap {
+				s.handoffRetryCap(ctx, sweepID, ticket, agent, he.Body.Detail)
+			}
 			switch he.Body.Reason {
 			case api.ReasonBudgetExhausted, api.ReasonConcurrency, api.ReasonSweepNotActive, api.ReasonAgentDisabled, api.ReasonPaused:
 				return "", true

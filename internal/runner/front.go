@@ -14,6 +14,21 @@ import (
 // ticketRef is the "owner/name#number" a Board card stands for.
 func ticketRef(it github.Item) string { return it.Repo + "#" + strconv.Itoa(it.Number) }
 
+// ticketKnown reports whether key is in set. The repo's letter case is not
+// part of a Ticket's identity: GitHub's name and the name stored in config
+// or in a pull request can differ by case and still be the same Ticket.
+func ticketKnown(set map[string]bool, key string) bool {
+	if set[key] {
+		return true
+	}
+	for k := range set {
+		if strings.EqualFold(k, key) {
+			return true
+		}
+	}
+	return false
+}
+
 // candidatesFrom reduces the Board to what dispatch decisions need. Cards that
 // are not open issues of an active repo, or sit in a column no Stage maps to,
 // are left out: the squad ignores them (decision 23).
@@ -22,18 +37,22 @@ func candidatesFrom(items []github.Item, columns map[string]string, stacks map[s
 	for st, col := range columns {
 		stageOf[col] = st
 	}
-	isActive := map[string]bool{}
+	activeFold := map[string]string{}
 	for _, r := range active {
-		isActive[r] = true
+		activeFold[strings.ToLower(r)] = r
+	}
+	stackFold := map[string]string{}
+	for name, stack := range stacks {
+		stackFold[strings.ToLower(name)] = stack
 	}
 	var out []dispatch.Candidate
 	for _, it := range items {
 		stage, ok := stageOf[it.Status]
-		if it.Type != "ISSUE" || !strings.EqualFold(it.State, "OPEN") || !ok || !isActive[it.Repo] {
+		if _, active := activeFold[strings.ToLower(it.Repo)]; it.Type != "ISSUE" || !strings.EqualFold(it.State, "OPEN") || !ok || !active {
 			continue
 		}
 		out = append(out, dispatch.Candidate{
-			Ref: ticketRef(it), Stage: stage, Role: it.Role, Stack: stacks[it.Repo],
+			Ref: ticketRef(it), Stage: stage, Role: it.Role, Stack: stackFold[strings.ToLower(it.Repo)],
 			NeedsHuman: stage == "Needs Human", Blockers: it.BlockedBy,
 		})
 	}

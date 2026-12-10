@@ -50,6 +50,14 @@ type Sweep struct {
 	// Sweep (freshTicket).
 	snap       boardSnapshot
 	freshReads int
+	// workGH, workBoard and workCfg are set for the duration of work so a
+	// retry-cap refusal can move the card. handed lists Tickets this Sweep
+	// already put in Needs Human for that reason: closing the failure streak
+	// would otherwise let a later PR for the same Ticket start a Run.
+	workGH    *github.Client
+	workBoard *github.Project
+	workCfg   api.ConfigBody
+	handed    map[string]bool
 }
 
 // Summary is what a Sweep fetched. It holds counts only: Ticket and PR text is

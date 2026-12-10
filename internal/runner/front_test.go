@@ -30,6 +30,18 @@ func TestCandidatesLeaveOutWhatTheSquadIgnores(t *testing.T) {
 	}
 }
 
+func TestCandidatesMatchARepoWhateverItsLetterCase(t *testing.T) {
+	cols := map[string]string{"Needs Human": "Needs Human", "To Do": "Todo"}
+	items := []github.Item{
+		{Type: "ISSUE", Repo: "Acme/API", Number: 1, State: "OPEN", Status: "Needs Human"},
+	}
+	got := candidatesFrom(items, cols, map[string]string{"acme/api": "go"}, []string{"acme/api"})
+	want := []dispatch.Candidate{{Ref: "Acme/API#1", Stage: "Needs Human", Stack: "go", NeedsHuman: true}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v", got)
+	}
+}
+
 func TestObviousPlanNamesOnlyTicketsWithOneAllowedAgent(t *testing.T) {
 	p := obviousPlan([]dispatch.Candidate{
 		{Ref: "acme/api#1", Stage: "Ready", Stack: "go"},

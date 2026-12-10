@@ -438,6 +438,25 @@ func TestNeedsHumanRestartsTheRetryCount(t *testing.T) {
 	}
 }
 
+func TestNeedsHumanClearMatchesTheTicketWhateverItsCase(t *testing.T) {
+	h := newHarness(t)
+	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 2 })
+	sw := h.sweep()
+	failN(h, sw, "Acme/API#1", 2)
+	if code, out := h.startRun(sw, "acme/api#1"); code != 409 || out["reason"] != api.ReasonRetryCap {
+		t.Fatalf("a different spelling is still the same Ticket: %d %v", code, out)
+	}
+	if err := h.s.AddEvent("runner", api.EventRequest{
+		Kind: "ticket.needs-human", SweepID: sw, Ticket: "acme/api#1", Message: "the card is in Needs Human",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, out := h.startRun(sw, "Acme/API#1")
+	if code != 201 || out["attempt"] != float64(1) {
+		t.Fatalf("the clear must cover the other spelling: %d %v", code, out)
+	}
+}
+
 func TestClearCountsAFailureInTheSameSecond(t *testing.T) {
 	h := newHarness(t)
 	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 2 })
