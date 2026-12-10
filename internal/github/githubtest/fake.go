@@ -135,8 +135,12 @@ type Fake struct {
 	// Mutations counts GraphQL mutations and non-GET REST calls: a read-only
 	// Sweep must leave this at zero.
 	Mutations int
-	AuthSeen  map[string]bool
-	idSeq     int
+	// IssueCommentStatus, when set, is called with the fake lock held on an
+	// issue-comment POST. A non-zero status is returned and the comment is
+	// not stored, so a test can move a card and then fail the comment.
+	IssueCommentStatus func(number int) int
+	AuthSeen           map[string]bool
+	idSeq              int
 }
 
 // New starts a fake accepting the token. Call Close when done.
@@ -383,6 +387,12 @@ func (f *Fake) repos(w http.ResponseWriter, r *http.Request) {
 		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Body == "" {
 			jsonOut(w, 422, map[string]any{"message": "Validation Failed"})
 			return
+		}
+		if f.IssueCommentStatus != nil {
+			if status := f.IssueCommentStatus(n); status != 0 {
+				jsonOut(w, status, map[string]any{"message": "comment failed"})
+				return
+			}
 		}
 		for i := range repo.PRs {
 			if repo.PRs[i].Number == n {

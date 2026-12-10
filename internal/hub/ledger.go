@@ -370,7 +370,7 @@ func (s *Store) StartRun(req api.RunStartRequest) (api.RunStartResponse, error) 
 			}
 		}
 		var busy int
-		if err := tx.QueryRow(`SELECT count(*) FROM runs WHERE ticket = ? AND status = 'running'`, req.Ticket).Scan(&busy); err != nil {
+		if err := tx.QueryRow(`SELECT count(*) FROM runs WHERE lower(ticket) = lower(?) AND status = 'running'`, req.Ticket).Scan(&busy); err != nil {
 			return err
 		}
 		if busy > 0 {
@@ -381,10 +381,12 @@ func (s *Store) StartRun(req api.RunStartRequest) (api.RunStartResponse, error) 
 		// so a Run that starts in the same second still counts. The Sweep is
 		// what reports the column (AddEvent). The Hub does not read the Board,
 		// so a move no Sweep saw leaves the streak as it was.
+		// lower() so a report or a Run stored under a different spelling of the
+		// repo name still belongs to this Ticket. SQLite's = is case-sensitive.
 		var failures int
-		if err := tx.QueryRow(`SELECT count(*) FROM runs WHERE ticket = ? AND status IN ('failed', 'abandoned')
-			AND rowid > COALESCE((SELECT max(rowid) FROM runs WHERE ticket = ? AND status = 'succeeded'), 0)
-			AND rowid > COALESCE((SELECT after_rowid FROM retry_clears WHERE ticket = ?), 0)`,
+		if err := tx.QueryRow(`SELECT count(*) FROM runs WHERE lower(ticket) = lower(?) AND status IN ('failed', 'abandoned')
+			AND rowid > COALESCE((SELECT max(rowid) FROM runs WHERE lower(ticket) = lower(?) AND status = 'succeeded'), 0)
+			AND rowid > COALESCE((SELECT max(after_rowid) FROM retry_clears WHERE lower(ticket) = lower(?)), 0)`,
 			req.Ticket, req.Ticket, req.Ticket).Scan(&failures); err != nil {
 			return err
 		}
@@ -532,7 +534,7 @@ func (s *Store) RunsForTicket(ticket string, limit int) ([]api.RunInfo, error) {
 		limit = 50
 	}
 	rows, err := s.db.Query(`SELECT id, ticket, repo, agent, platform, model, status, attempt, started_at, finished_at, exit_code, error
-		FROM runs WHERE ticket = ? ORDER BY rowid DESC LIMIT ?`, ticket, limit)
+		FROM runs WHERE lower(ticket) = lower(?) ORDER BY rowid DESC LIMIT ?`, ticket, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -589,7 +591,7 @@ func (s *Store) AddEvent(actor string, e api.EventRequest) error {
 			// the newer report put it.
 			var boundary int64
 			if err := tx.QueryRow(`SELECT COALESCE(max(r.rowid), 0) FROM runs r
-				WHERE r.ticket = ?
+				WHERE lower(r.ticket) = lower(?)
 				AND (
 					? = ''
 					OR r.sweep_id IN (

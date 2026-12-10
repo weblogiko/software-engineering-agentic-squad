@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/api"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/dispatch"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/github"
 )
@@ -27,6 +28,29 @@ func TestCandidatesLeaveOutWhatTheSquadIgnores(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestCandidatesMatchARepoWhateverItsLetterCase(t *testing.T) {
+	cols := map[string]string{"Needs Human": "Needs Human", "To Do": "Todo"}
+	items := []github.Item{
+		{Type: "ISSUE", Repo: "Acme/API", Number: 1, State: "OPEN", Status: "Needs Human"},
+	}
+	got := candidatesFrom(items, cols, map[string]string{"acme/api": "go"}, []string{"acme/api"})
+	want := []dispatch.Candidate{{Ref: "Acme/API#1", Stage: "Needs Human", Stack: "go", NeedsHuman: true}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestConfiguredRepoMatchesWhateverItsLetterCase(t *testing.T) {
+	name, stack := configuredRepo([]api.RepoRef{{FullName: "acme/api", Stack: "go"}}, "Acme/API")
+	if name != "acme/api" || stack != "go" {
+		t.Fatalf("name %q stack %q", name, stack)
+	}
+	name, stack = configuredRepo([]api.RepoRef{{FullName: "acme/api", Stack: "go"}}, "other/repo")
+	if name != "other/repo" || stack != "" {
+		t.Fatalf("unknown repo: name %q stack %q", name, stack)
 	}
 }
 

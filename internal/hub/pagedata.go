@@ -131,15 +131,15 @@ func (s *Store) NeedsHuman() ([]NeedsHumanItem, error) {
 	} else if err != nil && !errors.Is(err, errNotFound) {
 		return nil, err
 	}
-	rows, err = s.db.Query(`SELECT r.ticket, count(*), min(r.started_at), max(r.started_at),
-			(SELECT x.error FROM runs x WHERE x.ticket = r.ticket AND x.status IN ('failed', 'abandoned') ORDER BY x.rowid DESC LIMIT 1)
+	rows, err = s.db.Query(`SELECT min(r.ticket), count(*), min(r.started_at), max(r.started_at),
+			(SELECT x.error FROM runs x WHERE lower(x.ticket) = lower(r.ticket) AND x.status IN ('failed', 'abandoned') ORDER BY x.rowid DESC LIMIT 1)
 		FROM runs r
 		WHERE r.status IN ('failed', 'abandoned')
 		  AND r.agent != 'pm'
-		  AND r.rowid > COALESCE((SELECT max(s.rowid) FROM runs s WHERE s.ticket = r.ticket AND s.status = 'succeeded'), 0)
-		  AND r.rowid > COALESCE((SELECT c.after_rowid FROM retry_clears c WHERE c.ticket = r.ticket), 0)
-		  AND NOT EXISTS (SELECT 1 FROM runs b WHERE b.ticket = r.ticket AND b.status = 'running')
-		GROUP BY r.ticket HAVING count(*) >= ? AND max(r.started_at) >= ? ORDER BY max(r.started_at) DESC, r.ticket LIMIT ?`,
+		  AND r.rowid > COALESCE((SELECT max(s.rowid) FROM runs s WHERE lower(s.ticket) = lower(r.ticket) AND s.status = 'succeeded'), 0)
+		  AND r.rowid > COALESCE((SELECT max(c.after_rowid) FROM retry_clears c WHERE lower(c.ticket) = lower(r.ticket)), 0)
+		  AND NOT EXISTS (SELECT 1 FROM runs b WHERE lower(b.ticket) = lower(r.ticket) AND b.status = 'running')
+		GROUP BY lower(r.ticket) HAVING count(*) >= ? AND max(r.started_at) >= ? ORDER BY max(r.started_at) DESC, min(r.ticket) LIMIT ?`,
 		limit, now-int64(needsHumanKeep/time.Second), needsHumanLimit)
 	if err != nil {
 		return nil, err
