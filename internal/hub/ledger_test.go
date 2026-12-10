@@ -457,6 +457,37 @@ func TestNeedsHumanClearMatchesTheTicketWhateverItsCase(t *testing.T) {
 	}
 }
 
+func TestRunningSweepClosesFailuresStoredUnderALaterSweep(t *testing.T) {
+	h := newHarness(t)
+	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 2 })
+	sw1 := h.sweep()
+	failN(h, sw1, "o/r#1", 2)
+	if c, o := h.call("POST", "/sweeps/"+sw1+"/finish", api.SweepFinishRequest{Status: "finished"}); c != 200 {
+		t.Fatalf("finish sweep: %d %v", c, o)
+	}
+	h.clk.advance(time.Second)
+	sw2 := h.sweep()
+	// The failures sit on a Sweep whose clock is ahead of the one reporting
+	// the column. A report that only walked Sweeps by start time would leave
+	// them in the streak.
+	if _, err := h.s.db.Exec(`INSERT INTO sweeps(id, started_at, status, lease_expires_at) VALUES ('sw_later', ?, 'finished', ?)`,
+		h.clk.now().Unix()+3600, h.clk.now().Unix()+3600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.s.db.Exec(`UPDATE runs SET sweep_id = 'sw_later' WHERE lower(ticket) = lower(?)`, "o/r#1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.s.AddEvent("runner", api.EventRequest{
+		Kind: "ticket.needs-human", SweepID: sw2, Ticket: "o/r#1", Message: "the card is in Needs Human",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, out := h.startRun(sw2, "o/r#1")
+	if code != 201 || out["attempt"] != float64(1) {
+		t.Fatalf("the running Sweep must close the streak: %d %v", code, out)
+	}
+}
+
 func TestNeedsHumanPageGroupsACappedTicketWhateverItsCase(t *testing.T) {
 	h := newHarness(t)
 	h.configure(func(c *api.ConfigBody) { c.RetryLimit = 2 })
