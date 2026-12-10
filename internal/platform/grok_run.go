@@ -235,17 +235,21 @@ func (r GrokRun) Run(ctx context.Context) (RunResult, error) {
 	if err := r.validate(); err != nil {
 		return RunResult{}, err
 	}
-	line, err := execVersion(ctx, "grok run", r.Exe, r.Env)
+	started := time.Now()
+	line, err := execVersion(ctx, "grok run", r.Exe, r.Env, r.Timeout)
 	if err != nil {
-		return RunResult{}, err
+		return probeErr(ctx, r.Timeout, started, err)
 	}
 	v, err := parseGrokVersion(line)
 	if err != nil {
 		return RunResult{}, err
 	}
-	switch v.String() {
-	case "2.0.15":
-		return r.runGrok2015(ctx)
+	if r.Timeout-time.Since(started) <= 0 {
+		return RunResult{Status: api.RunFailed, Error: fmt.Sprintf("timed out after %s", r.Timeout)}, nil
+	}
+	switch {
+	case supportedGrok(v):
+		return r.runGrok2015(ctx, started)
 	default:
 		return RunResult{}, fmt.Errorf("grok run: no implementation for CLI %s; the known version is 2.0.15", v)
 	}
@@ -255,7 +259,7 @@ func (r GrokRun) Run(ctx context.Context) (RunResult, error) {
 // Cursor-managed inference rejects it before the agent starts. The retry
 // drops the flag, puts the schema in the prompt, and reads the JSON object
 // from the reply.
-func (r GrokRun) runGrok2015(ctx context.Context) (RunResult, error) {
+func (r GrokRun) runGrok2015(ctx context.Context, started time.Time) (RunResult, error) {
 	if err := r.validate(); err != nil {
 		return RunResult{}, err
 	}
@@ -266,7 +270,6 @@ func (r GrokRun) runGrok2015(ctx context.Context) (RunResult, error) {
 	if cleanup != nil {
 		defer cleanup()
 	}
-	started := time.Now()
 	omitSchema := false
 	appendLog := false
 	sandboxRetried := false
@@ -290,20 +293,22 @@ func (r GrokRun) runGrok2015(ctx context.Context) (RunResult, error) {
 			}
 			return RunResult{}, err
 		}
-		budget := r.Timeout
-		if appendLog {
-			// The attempts share one timeout. A second full budget would let
-			// the run last almost twice as long as r.Timeout.
-			budget = r.Timeout - time.Since(started)
-			if budget <= 0 {
+		// The attempts share one timeout, including the version probe. A second
+		// full budget would let the run last almost twice as long as r.Timeout.
+		budget := r.Timeout - time.Since(started)
+		if budget <= 0 {
+			if appendLog {
 				return res, nil
 			}
+			return RunResult{Status: api.RunFailed, Error: fmt.Sprintf("timed out after %s", r.Timeout)}, nil
 		}
 		res, err = follow(ctx, "grok run", r.Exe, filepath.Clean(r.Dir), args, r.Env, r.LogPath, budget, r.Progress, true, appendLog, prior)
 		if err != nil {
 			return res, err
 		}
-		res = withStructuredFromText(res, r.Schema)
+		if omitSchema {
+			res = withStructuredFromText(res, r.Schema)
+		}
 		if res.LogTruncated {
 			prior.truncated = true
 		}
@@ -412,8 +417,9 @@ func withStructuredFromText(res RunResult, schema string) RunResult {
 	return res
 }
 
-// jsonObject returns the first JSON object in text, including one wrapped in
-// a markdown fence. It returns nil when none of the text is a valid object.
+// jsonObject returns the only JSON object in text, including one wrapped in
+// a markdown fence. It returns nil when the text has no object or more than
+// one: a reply that offers two objects does not say which is the answer.
 func jsonObject(text string) json.RawMessage {
 	s := strings.TrimSpace(text)
 	if strings.HasPrefix(s, "```") {
@@ -425,14 +431,24 @@ func jsonObject(text string) json.RawMessage {
 		}
 		s = strings.TrimSpace(rest)
 	}
-	for i := 0; i < len(s); i++ {
-		if s[i] == '{' {
-			if raw := scanObject(s[i:]); raw != nil {
-				return raw
-			}
+	var found json.RawMessage
+	for i := 0; i < len(s); {
+		if s[i] != '{' {
+			i++
+			continue
 		}
+		raw := scanObject(s[i:])
+		if raw == nil {
+			i++
+			continue
+		}
+		if found != nil {
+			return nil
+		}
+		found = raw
+		i += len(raw)
 	}
-	return nil
+	return found
 }
 
 // scanObject returns the JSON object at the start of s when the braces

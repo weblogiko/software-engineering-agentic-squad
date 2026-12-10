@@ -244,7 +244,7 @@ func commitMovesHead(t *testing.T) string {
 
 // answerCLIVersion exits on `exe --version` before a fake records a run.
 // Unset SQUAD_CLI_VERSION reports Claude Code 2.1.233.
-const answerCLIVersion = "if [ \"$1\" = --version ]; then printf '%s\\n' \"${SQUAD_CLI_VERSION:-2.1.233}\"; exit 0; fi\n"
+const answerCLIVersion = "if [ \"$1\" = --version ]; then printf '%s\\n' \"${SQUAD_CLI_VERSION:-2.1.233 (Claude Code)}\"; exit 0; fi\n"
 
 func scriptAt(t *testing.T, dir, name, body string) string {
 	t.Helper()

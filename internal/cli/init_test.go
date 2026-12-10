@@ -61,8 +61,11 @@ func newInitWorld(t *testing.T) *initWorld {
 					t.Error("an API key reached a child process")
 				}
 			}
-			if strings.Join(args, " ") == "auth status --json" {
+			switch strings.Join(args, " ") {
+			case "auth status --json":
 				return []byte(`{"loggedIn":true,"authMethod":"claude.ai"}`), 0, nil
+			case "--version":
+				return []byte("2.1.233 (Claude Code)\n"), 0, nil
 			}
 			return nil, 127, errors.New("unexpected command")
 		},
@@ -358,15 +361,15 @@ func TestInitUsageErrors(t *testing.T) {
 		t.Fatalf("no token: %d %s", code, w.errb)
 	}
 	for name, a := range map[string][]string{
-		"no board":     {"--non-interactive", "--token-stdin"},
-		"bad board":    {"--non-interactive", "--board", "nonsense"},
+		"no board":      {"--non-interactive", "--token-stdin"},
+		"bad board":     {"--non-interactive", "--board", "nonsense"},
 		"bad platform":  {"--platforms", "gemini", "--board", "acme/1", "--non-interactive"},
 		"two platforms": {"--platforms", "claude,grok", "--board", "acme/1", "--non-interactive"},
-		"bad interval": {"--interval", "1", "--board", "acme/1", "--non-interactive"},
-		"extra arg":    {"extra"},
-		"no terminal":  {"--board", "acme/1"},
-		"dry run":      {"--dry-run"},
-		"token flag":   {"--token", initToken, "--board", "acme/1"},
+		"bad interval":  {"--interval", "1", "--board", "acme/1", "--non-interactive"},
+		"extra arg":     {"extra"},
+		"no terminal":   {"--board", "acme/1"},
+		"dry run":       {"--dry-run"},
+		"token flag":    {"--token", initToken, "--board", "acme/1"},
 	} {
 		if code := w.init("", a...); code != 2 {
 			t.Errorf("%s: exit %d, want 2", name, code)

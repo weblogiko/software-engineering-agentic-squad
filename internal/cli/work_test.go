@@ -27,7 +27,7 @@ func git(t *testing.T, dir string, args ...string) string {
 
 // cliVersionLine answers `exe --version` and exits before a fake records a run.
 // Unset SQUAD_CLI_VERSION reports Claude Code 2.1.233.
-const cliVersionLine = "if [ \"$1\" = --version ]; then printf '%s\\n' \"${SQUAD_CLI_VERSION:-2.1.233}\"; exit 0; fi\n"
+const cliVersionLine = "if [ \"$1\" = --version ]; then printf '%s\\n' \"${SQUAD_CLI_VERSION:-2.1.233 (Claude Code)}\"; exit 0; fi\n"
 
 // A fake claude: as the reviewer it asks for changes on its first look and
 // approves after that; as the implementer it edits a file.

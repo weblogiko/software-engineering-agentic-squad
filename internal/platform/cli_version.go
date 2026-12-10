@@ -29,13 +29,32 @@ func (v cliVersion) String() string {
 }
 
 var (
-	claudeVersionRE  = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)(?:\s|$)`)
+	claudeVersionRE  = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+) \(Claude Code\)`)
 	grokVersionNumRE = regexp.MustCompile(`^grok (\d+)\.(\d+)\.(\d+)(?:\s|$)`)
 )
 
+func supportedClaude(v cliVersion) bool {
+	switch v.String() {
+	case "2.1.233", "2.1.337":
+		return true
+	default:
+		return false
+	}
+}
+
+func supportedGrok(v cliVersion) bool {
+	return v.String() == "2.0.15"
+}
+
 // execVersion runs `exe --version` and returns its first stdout line.
-func execVersion(ctx context.Context, label, exe string, env []string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, versionProbeTimeout)
+// budget is the Run's remaining time. The probe uses that when it is shorter
+// than versionProbeTimeout, so the probe counts against the Run.
+func execVersion(ctx context.Context, label, exe string, env []string, budget time.Duration) (string, error) {
+	limit := versionProbeTimeout
+	if budget > 0 && budget < limit {
+		limit = budget
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "--version")
 	cmd.Env = env

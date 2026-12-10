@@ -362,6 +362,18 @@ func withoutShell(r GrokRun) GrokRun {
 	return r
 }
 
+func TestGrokRunDoesNotScrapeJSONWhenTheSchemaFlagWasAccepted(t *testing.T) {
+	exe, _ := fakeClaude(t, `printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"{\"decision\":\"refine\"}","usage":{"inputTokens":1,"outputTokens":1}}'`)
+	r := baseGrok(t, exe)
+	res, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != api.RunSucceeded || len(res.Structured) != 0 {
+		t.Fatalf("text JSON became structured output: %+v", res)
+	}
+}
+
 func TestGrokRunRetriesWithoutJSONSchemaWhenCursorRejectsIt(t *testing.T) {
 	const refused = "Error: outputSchema (--json-schema) does not apply to Cursor-managed inference, which cannot hold a reply to a JSON Schema"
 	exe, rec := grokScript(t, `n=0
@@ -433,6 +445,9 @@ func TestJSONObjectFromText(t *testing.T) {
 	}
 	if jsonObject("no object here") != nil {
 		t.Fatal("plain text was taken as JSON")
+	}
+	if jsonObject("{\"decision\":\"reject\"}\n{\"decision\":\"refine\"}") != nil {
+		t.Fatal("two objects were treated as one answer")
 	}
 }
 

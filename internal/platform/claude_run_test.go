@@ -26,7 +26,7 @@ func fakeClaude(t *testing.T, body string) (exe, rec string) {
 	// --version is the probe Run makes before a launch. Answer it and exit
 	// before recording arguments, so the recorded argv is the real run.
 	script := "#!/bin/sh\n" +
-		"if [ \"$1\" = --version ]; then printf '%s\\n' \"${SQUAD_CLI_VERSION:-2.1.233}\"; exit 0; fi\n" +
+		"if [ \"$1\" = --version ]; then printf '%s\\n' \"${SQUAD_CLI_VERSION:-2.1.233 (Claude Code)}\"; exit 0; fi\n" +
 		"printf '%s\\n' \"$@\" > '" + rec + "/args'\n" +
 		"pwd > '" + rec + "/pwd'\n" +
 		"env > '" + rec + "/env'\n" +
@@ -185,6 +185,9 @@ func TestClaudeArgsApplyTheRestrictions(t *testing.T) {
 	if _, err := r.argsFor("2026.12.02-8b70b6c"); err == nil || !strings.Contains(err.Error(), "not Claude Code") {
 		t.Fatalf("date version: %v", err)
 	}
+	if _, err := r.argsFor("2.1.233 (Other CLI)"); err == nil || !strings.Contains(err.Error(), "not Claude Code") {
+		t.Fatalf("other CLI: %v", err)
+	}
 }
 
 func TestClaudeRunUsesTheVersionTheCLIReports(t *testing.T) {
@@ -218,7 +221,7 @@ func TestClaudeRunUsesTheVersionTheCLIReports(t *testing.T) {
 func TestClaudeRunRefusesAnUnknownCLIVersion(t *testing.T) {
 	exe, rec := fakeClaude(t, okStream)
 	r := baseRun(t, exe)
-	r.Env = append(r.Env, "SQUAD_CLI_VERSION=2.1.999")
+	r.Env = append(r.Env, "SQUAD_CLI_VERSION=2.1.999 (Claude Code)")
 	_, err := r.Run(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "no implementation") || !strings.Contains(err.Error(), "2.1.999") {
 		t.Fatal(err)

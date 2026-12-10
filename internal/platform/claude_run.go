@@ -130,10 +130,10 @@ func (r ClaudeRun) argsFor(versionLine string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	switch v.String() {
-	case "2.1.233":
+	switch {
+	case v.String() == "2.1.233":
 		return r.claudeV2_1_233()
-	case "2.1.337":
+	case v.String() == "2.1.337":
 		return r.claudeV2_1_337()
 	default:
 		return nil, fmt.Errorf("claude run: no implementation for CLI %s; known versions are 2.1.233 and 2.1.337", v)
@@ -269,15 +269,33 @@ func (r ClaudeRun) Run(ctx context.Context) (RunResult, error) {
 	if err := r.validate(); err != nil {
 		return RunResult{}, err
 	}
-	line, err := execVersion(ctx, "claude run", r.Exe, r.Env)
+	started := time.Now()
+	line, err := execVersion(ctx, "claude run", r.Exe, r.Env, r.Timeout)
 	if err != nil {
-		return RunResult{}, err
+		return probeErr(ctx, r.Timeout, started, err)
 	}
 	args, err := r.argsFor(line)
 	if err != nil {
 		return RunResult{}, err
 	}
-	return follow(ctx, "claude run", r.Exe, filepath.Clean(r.Dir), args, r.Env, r.LogPath, r.Timeout, r.Progress, false, false, followLog{})
+	remain := r.Timeout - time.Since(started)
+	if remain <= 0 {
+		return RunResult{Status: api.RunFailed, Error: fmt.Sprintf("timed out after %s", r.Timeout)}, nil
+	}
+	return follow(ctx, "claude run", r.Exe, filepath.Clean(r.Dir), args, r.Env, r.LogPath, remain, r.Progress, false, false, followLog{})
+}
+
+// probeErr is the version probe's failure. Cancellation is a cancelled Run,
+// the same outcome as cancelling during the agent. Using up the Run's timeout
+// is a failed Run. Any other probe error means the Run could not start.
+func probeErr(ctx context.Context, timeout time.Duration, started time.Time, err error) (RunResult, error) {
+	if ctx.Err() != nil {
+		return RunResult{Status: api.RunCancelled, Error: "the Run was cancelled"}, nil
+	}
+	if time.Since(started) >= timeout {
+		return RunResult{Status: api.RunFailed, Error: fmt.Sprintf("timed out after %s", timeout)}, nil
+	}
+	return RunResult{}, err
 }
 
 // followLog is transcript bytes already stored for this Run. A sandbox retry
