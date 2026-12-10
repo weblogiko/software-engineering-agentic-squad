@@ -32,9 +32,9 @@ func TestSchemaHasTheTablesOfHubAPIDoc(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The eight tables of docs/hub-api.md plus sessions, settings and the
-	// migration bookkeeping.
-	want := []string{"config_versions", "events", "price_table", "repos", "run_usage", "runs",
+	// The tables of docs/hub-api.md plus sessions, settings, the retry-clear
+	// mark and the migration bookkeeping.
+	want := []string{"config_versions", "events", "price_table", "repos", "retry_clears", "run_usage", "runs",
 		"schema_migrations", "sessions", "settings", "sweeps", "users"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("tables = %v\nwant     %v", got, want)
@@ -47,7 +47,7 @@ func TestOpenCreatesPrivateFileAndMigratesIdempotently(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v, _ := s.SchemaVersion(); v != 1 {
+	if v, _ := s.SchemaVersion(); v != 2 {
 		t.Fatalf("schema version = %d", v)
 	}
 	s.Close()
@@ -60,7 +60,7 @@ func TestOpenCreatesPrivateFileAndMigratesIdempotently(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s2.Close()
-	if v, _ := s2.SchemaVersion(); v != 1 {
+	if v, _ := s2.SchemaVersion(); v != 2 {
 		t.Fatalf("schema version after reopen = %d", v)
 	}
 }

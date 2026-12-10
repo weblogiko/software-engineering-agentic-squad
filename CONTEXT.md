@@ -65,7 +65,7 @@ The comments on a pull request, in which the Implementation, Reviewer and Archit
 _Avoid_: PR history, PR log
 
 **Needs-human**:
-The state of a Ticket an Agent has stopped on. The card is in Needs Human and a comment says why and what a human must decide. A failed PM Card Run is this state, and that comment carries the error. Agents ignore the Ticket until a human removes it. A Ticket still in To Do is not in this state: the PM reads it on every Sweep.
+The state of a Ticket an Agent has stopped on. The card is in Needs Human and a comment says why and what a human must decide. A failed PM Card Run is this state, and that comment carries the error. Agents ignore the Ticket until a human removes it. A Sweep that sees the card there closes that Ticket's failure streak, so a later Run starts at attempt 1. A Ticket still in To Do is not in this state: the PM reads it on every Sweep.
 _Avoid_: Blocked, stuck, escalated
 
 **Waiting-for-reply**:
