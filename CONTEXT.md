@@ -9,12 +9,12 @@ The local-machine installation that, on each Sweep, fetches new input from Board
 _Avoid_: Worker, client, daemon
 
 **Monitored repo**:
-A GitHub repository the Runner watches and works on. It is *pending* when added and becomes *active* only after pre-flight confirms access and default-branch protection.
+A GitHub repository the Runner watches and works on for the whole squad. It is *pending* when added and becomes *active* only after pre-flight confirms access and default-branch protection; a Board names which monitored repos its Tickets may use.
 _Avoid_: Project, source
 
 **Board**:
 The project management tool instance (Trello, JIRA or GitHub) that holds Tickets. Together with pull requests, it is the source of truth for the state of work; what is *running* is tracked separately in the Run Ledger.
-_Avoid_: Tracker, PM tool
+_Avoid_: Tracker, PM tool, dashboard
 
 **Board Adapter**:
 The per-Board-tool code that maps the fixed Stages, Ticket-to-repo links, parent/child links and Ticket-to-PR links onto a tool's native primitives: JIRA links by Ticket ID in branch and PR names, GitHub by the issue's repo, Trello by tag or by text in the Ticket body.

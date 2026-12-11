@@ -53,6 +53,7 @@ Phase: **design (grilling session)**. No code yet.
 | 41 | `squad init` asks for the GitHub token (classic, `project` scope), verifies scopes and a Projects read, and stores it in a Runner-only `0600` file hidden from every Run | ADR 0002 (amendment) |
 | 42 | The front half (PM, Product Owner, Architect with the Reviewer-request gate) is built before the Ready-card stand-in; the loop test of "stateless Runs plus PR comments" waits until it feeds Ready cards | this file |
 | 43 | On GitHub, Ticket structure uses native primitives: sub-issues for parent/child, issue dependencies for blocked-by, and a single-select Project field `Role` (PO, Architect, Implementation); the Runner performs every write from an Agent's structured output | this file |
+| 44 | One config holds several Boards, each identified by kind, owner and project; monitored repos stay squad-wide and each Board attaches a subset; one Sweep reads every Board; today's `{board, repos}` body stays valid; `squad init` updates the named Board and leaves the others | ADR 0007 |
 
 ## Deferred
 
@@ -80,7 +81,7 @@ Common scope: GitHub Projects only; Claude and Cursor behind a Platform Adapter 
 QA rounds 1 and 2, Architect (go/no-go gate on review requests and human comments), remaining Stacks, Hub config editing and schedule switch.
 
 ### M3: More Boards
-JIRA and Trello Board Adapters with Stage mapping.
+JIRA and Trello Board Adapters with Stage mapping. Several GitHub Boards in the one config are ADR 0007, not this milestone.
 
 ## Open questions
 
