@@ -292,6 +292,60 @@ func TestRepoAndBranchProtection(t *testing.T) {
 	}
 }
 
+func TestPRsByHead(t *testing.T) {
+	f, c := setup(t)
+	r := f.AddRepo("acme/api", githubtest.Protection{Mode: "none"})
+	r.PRs = []githubtest.PR{
+		{Number: 9, Head: "squad/acme-api-1", State: "MERGED"},
+		{Number: 8, Head: "squad/acme-api-1", State: "OPEN"},
+		{Number: 7, Head: "squad/acme-api-2", State: "CLOSED"},
+		{Number: 6, Head: "feat/other", State: "MERGED"},
+	}
+	got, more, err := c.PRsByHead(ctx, "acme/api", "squad/acme-api-1")
+	if err != nil || more || len(got) != 2 || got[0].Number != 9 || got[0].State != "MERGED" || got[0].HeadRepo != "acme/api" || got[1].State != "OPEN" {
+		t.Fatalf("%+v more=%v err=%v", got, more, err)
+	}
+	got, _, err = c.PRsByHead(ctx, "acme/api", "squad/acme-api-2")
+	if err != nil || len(got) != 1 || got[0].State != "CLOSED" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, _, err := c.PRsByHead(ctx, "acme/missing", "squad/acme-api-1"); !errors.Is(err, github.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+	if _, _, err := c.PRsByHead(ctx, "badname", "squad/x"); err == nil {
+		t.Fatal("bad name")
+	}
+}
+
+func TestPRsByHeadReadsEveryPage(t *testing.T) {
+	f, c := setup(t)
+	r := f.AddRepo("acme/api", githubtest.Protection{Mode: "none"})
+	r.PRPage = 1
+	r.PRs = []githubtest.PR{
+		{Number: 1, Head: "squad/acme-api-1", State: "MERGED"},
+		{Number: 2, Head: "squad/acme-api-1", State: "CLOSED"},
+		{Number: 3, Head: "squad/acme-api-1", State: "OPEN"},
+		{Number: 4, Head: "other", State: "MERGED"},
+	}
+	got, more, err := c.PRsByHead(ctx, "acme/api", "squad/acme-api-1")
+	if err != nil || more || len(got) != 3 || got[0].Number != 1 || got[1].State != "CLOSED" || got[2].State != "OPEN" {
+		t.Fatalf("%+v more=%v err=%v", got, more, err)
+	}
+}
+
+func TestPRsByHeadStopsWhenAPageIsStillUnread(t *testing.T) {
+	f, c := setup(t)
+	r := f.AddRepo("acme/api", githubtest.Protection{Mode: "none"})
+	r.PRPage = 1
+	for n := 1; n <= 11; n++ {
+		r.PRs = append(r.PRs, githubtest.PR{Number: n, Head: "squad/acme-api-1", State: "MERGED"})
+	}
+	got, more, err := c.PRsByHead(ctx, "acme/api", "squad/acme-api-1")
+	if err != nil || !more || len(got) != 10 {
+		t.Fatalf("%d more=%v err=%v", len(got), more, err)
+	}
+}
+
 func TestOpenPRs(t *testing.T) {
 	f, c := setup(t)
 	r := f.AddRepo("acme/api", githubtest.Protection{Mode: "none"})

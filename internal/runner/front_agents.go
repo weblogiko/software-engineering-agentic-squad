@@ -127,11 +127,11 @@ func (s *Sweep) boardNow(ctx context.Context, gh *github.Client, board *github.P
 	if s.snap.ok {
 		return s.snap.items, nil
 	}
-	items, _, err := gh.ListItems(ctx, board.ID, maxItems)
+	items, more, err := gh.ListItems(ctx, board.ID, maxItems)
 	if err != nil {
 		return nil, err
 	}
-	s.snap.items, s.snap.ok = items, true
+	s.snap = boardSnapshot{items: items, ok: true, truncated: more}
 	return items, nil
 }
 
@@ -139,6 +139,9 @@ func (s *Sweep) boardNow(ctx context.Context, gh *github.Client, board *github.P
 type boardSnapshot struct {
 	items []github.Item
 	ok    bool
+	// truncated is true when this read stopped at the page bound. A parent is
+	// not handed back from a partial Board: a missing child would look finished.
+	truncated bool
 }
 
 // freshTicket re-reads the Ticket, its card and its conversation right before
@@ -187,23 +190,40 @@ func (s *Sweep) freshTicket(ctx context.Context, gh *github.Client, board *githu
 		return freshTicket{}, false
 	}
 	// The card: still in a Stage and Role this Agent acts on, not waiting.
+	// A parent parked in In Progress was planned from the Board at the start
+	// of the Sweep. Pull-request work since then can take long enough for a
+	// child to leave Done, so that parent is checked against a new read.
+	cardOn := func(items []github.Item) (github.Item, bool, string) {
+		var item github.Item
+		found := false
+		for _, it := range items {
+			if it.ID == itemID {
+				item, found = it, true
+			}
+		}
+		stage := ""
+		for st, col := range cfg.Board.Columns {
+			if found && col == item.Status {
+				stage = st
+			}
+		}
+		return item, found, stage
+	}
+	stale := s.snap.ok
 	items, err := s.boardNow(ctx, gh, board)
 	if err != nil {
 		s.say("  [skip] %s: the Board cannot be read", e.Ticket)
 		return freshTicket{}, false
 	}
-	var item github.Item
-	found := false
-	for _, it := range items {
-		if it.ID == itemID {
-			item, found = it, true
+	item, found, stage := cardOn(items)
+	if stale && found && e.Agent == dispatch.AgentPM && (stage == dispatch.StageInProgress || stage == dispatch.StagePlanned) {
+		s.snap.ok = false
+		items, err = s.boardNow(ctx, gh, board)
+		if err != nil {
+			s.say("  [skip] %s: the Board cannot be read", e.Ticket)
+			return freshTicket{}, false
 		}
-	}
-	stage := ""
-	for st, col := range cfg.Board.Columns {
-		if found && col == item.Status {
-			stage = st
-		}
+		item, found, stage = cardOn(items)
 	}
 	stack := ""
 	for _, r := range cfg.Repos {
@@ -214,6 +234,12 @@ func (s *Sweep) freshTicket(ctx context.Context, gh *github.Client, board *githu
 	cand := dispatch.Candidate{Ref: e.Ticket, Stage: stage, Role: item.Role, Stack: stack, NeedsHuman: stage == "Needs Human"}
 	if stage == dispatch.StageRefining {
 		cand.WaitingForReply = waitingIn(cs, self)
+	}
+	// ResumePM has to be set again here. Allowed refuses the PM on In Progress
+	// and Planned without it, and the plan's candidate is not this one.
+	if (stage == dispatch.StageInProgress || stage == dispatch.StagePlanned) && !s.snap.truncated &&
+		parentsReady(items, cfg.Board.Columns)[strings.ToLower(e.Ticket)] {
+		cand.ResumePM = true
 	}
 	if !found || !slices.Contains(cand.Allowed(), e.Agent) {
 		s.say("  [skip] %s: it changed since the Sweep began and no longer needs the %s", e.Ticket, e.Agent)

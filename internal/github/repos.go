@@ -189,3 +189,84 @@ func (c *Client) OpenPRs(ctx context.Context, full string) ([]PR, bool, error) {
 	}
 	return prs, d.Repository.PullRequests.PageInfo.HasNextPage, nil
 }
+
+// PRHead is a pull request found by its head branch. State is OPEN, MERGED
+// or CLOSED. HeadRepo is the repository the branch lives in; a fork pull
+// request can share the branch name and is not this repo's. Title and body
+// are not loaded: this is only the link from a Ticket's branch to the pull
+// requests that implement it.
+type PRHead struct {
+	Number   int
+	State    string
+	HeadRepo string
+}
+
+// maxPRPages bounds the read (pages of 100) so a branch with a huge history
+// cannot make every Sweep page forever. Past the bound the caller is told
+// the list is incomplete and does not decide.
+const maxPRPages = 10
+
+const prsByHeadQuery = `query PRsByHead($owner: String!, $name: String!, $head: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(headRefName: $head, states: [OPEN, MERGED, CLOSED], first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { number state headRepository { nameWithOwner } }
+    }
+  }
+}`
+
+// PRsByHead lists pull requests whose head branch is head, open, merged and
+// closed, following pages up to maxPRPages. The bool reports whether a page
+// was still unread. A Ticket's squad branch is how an issue is tied to its
+// pull requests.
+func (c *Client) PRsByHead(ctx context.Context, full, head string) ([]PRHead, bool, error) {
+	owner, name, ok := strings.Cut(full, "/")
+	if !ok {
+		return nil, false, fmt.Errorf("github: bad repo name %q", full)
+	}
+	var all []PRHead
+	var after any
+	for page := 0; page < maxPRPages; page++ {
+		var d struct {
+			Repository *struct {
+				PullRequests struct {
+					PageInfo struct {
+						HasNextPage bool   `json:"hasNextPage"`
+						EndCursor   string `json:"endCursor"`
+					} `json:"pageInfo"`
+					Nodes []struct {
+						Number         int    `json:"number"`
+						State          string `json:"state"`
+						HeadRepository *struct {
+							NameWithOwner string `json:"nameWithOwner"`
+						} `json:"headRepository"`
+					} `json:"nodes"`
+				} `json:"pullRequests"`
+			} `json:"repository"`
+		}
+		if err := c.graphql(ctx, prsByHeadQuery, map[string]any{
+			"owner": owner, "name": name, "head": head, "after": after,
+		}, &d); err != nil {
+			return nil, false, err
+		}
+		if d.Repository == nil {
+			return nil, false, fmt.Errorf("%w: repository %s", ErrNotFound, full)
+		}
+		prs := d.Repository.PullRequests
+		for _, n := range prs.Nodes {
+			h := PRHead{Number: n.Number, State: n.State}
+			if n.HeadRepository != nil {
+				h.HeadRepo = n.HeadRepository.NameWithOwner
+			}
+			all = append(all, h)
+		}
+		if !prs.PageInfo.HasNextPage {
+			return all, false, nil
+		}
+		if prs.PageInfo.EndCursor == "" {
+			return all, true, nil
+		}
+		after = prs.PageInfo.EndCursor
+	}
+	return all, true, nil
+}

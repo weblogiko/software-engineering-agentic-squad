@@ -72,6 +72,9 @@ type Repo struct {
 	Prot   Protection
 	PRs    []PR
 	Issues []Issue
+	// PRPage, when greater than zero, is how many matching pull requests one
+	// PRsByHead page returns. Zero returns every match in one page.
+	PRPage int
 }
 
 // Issue is a Ticket's issue.
@@ -106,11 +109,14 @@ type PR struct {
 	Title  string
 	Author string
 	Draft  bool
-	// Closed marks a PR that is not open (state MERGED).
+	// Closed marks a PR that is not open (state MERGED). State, when set, is
+	// the GraphQL state (OPEN, MERGED or CLOSED) and wins over Closed.
 	Closed  bool
+	State   string
 	HeadSHA string
 	// Head and Base are the branches of a PR opened through the API.
-	Head, Base string
+	// HeadRepo, when set, is the head repository; empty means this repo.
+	Head, Base, HeadRepo string
 	// Body is the description.
 	Body string
 	// Rollup is the head's statusCheckRollup state ("" for none).
@@ -787,6 +793,59 @@ func (f *Fake) graphql(w http.ResponseWriter, r *http.Request) {
 			"reviewThreads": map[string]any{"pageInfo": pageInfo(tHP, tSt), "nodes": threadNodes(tPage)},
 			"commits":       map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"statusCheckRollup": rollup}}}},
 		}}}})
+	case strings.Contains(req.Query, "PRsByHead"):
+		owner, _ := req.Variables["owner"].(string)
+		name, _ := req.Variables["name"].(string)
+		head, _ := req.Variables["head"].(string)
+		repo := f.Repos[owner+"/"+name]
+		if repo == nil {
+			jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": nil}})
+			return
+		}
+		var matched []PR
+		for _, p := range repo.PRs {
+			if p.Head == head {
+				matched = append(matched, p)
+			}
+		}
+		start := 0
+		if after, _ := req.Variables["after"].(string); after != "" {
+			if n, err := strconv.Atoi(after); err == nil {
+				for i, p := range matched {
+					if p.Number == n {
+						start = i + 1
+						break
+					}
+				}
+			}
+		}
+		end := len(matched)
+		if repo.PRPage > 0 && start+repo.PRPage < end {
+			end = start + repo.PRPage
+		}
+		page := matched[start:end]
+		nodes := []any{}
+		for _, p := range page {
+			state := "OPEN"
+			switch {
+			case p.State != "":
+				state = p.State
+			case p.Closed:
+				state = "MERGED"
+			}
+			headRepo := owner + "/" + name
+			if p.HeadRepo != "" {
+				headRepo = p.HeadRepo
+			}
+			nodes = append(nodes, map[string]any{"number": p.Number, "state": state,
+				"headRepository": map[string]any{"nameWithOwner": headRepo}})
+		}
+		cursor := ""
+		if len(page) > 0 {
+			cursor = strconv.Itoa(page[len(page)-1].Number)
+		}
+		jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequests": map[string]any{
+			"pageInfo": map[string]any{"hasNextPage": end < len(matched), "endCursor": cursor}, "nodes": nodes}}}})
 	case strings.Contains(req.Query, "pullRequests"):
 		owner, _ := req.Variables["owner"].(string)
 		name, _ := req.Variables["name"].(string)

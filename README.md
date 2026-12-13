@@ -61,7 +61,7 @@ You run a configuration script once. After that, a scheduled job on your machine
 4. **Implementation** agents (one per language) pick up Ready cards, work in an isolated git worktree and open a pull request.
 5. **Reviewer** agents (one per language) review the PR. Implementation and Reviewer iterate through PR comments until the conversations are resolved. The **Architect** decides go or no-go on review requests.
 6. A **QA** agent validates the work twice: once from the acceptance criteria, and once against the PR branch.
-7. A human merges. The card moves to **Done**.
+7. A human merges. The card moves to **Done**. A parent the PM parked in **In Progress** (or **Planned**) is handed back to the PM once every child card is in **Done**.
 
 A central **Hub** (a web UI on your local network) shows agent activity, token and cost usage, health checks and configuration.
 

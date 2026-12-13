@@ -124,7 +124,11 @@ func obviousPlan(cands []dispatch.Candidate) dispatch.Plan {
 	var p dispatch.Plan
 	for _, c := range cands {
 		if a := c.Allowed(); len(a) == 1 {
-			p.Entries = append(p.Entries, dispatch.Entry{Agent: a[0], Ticket: c.Ref, Reason: "routed by Stage " + c.Stage})
+			reason := "routed by Stage " + c.Stage
+			if c.ResumePM {
+				reason = "its children are in Done"
+			}
+			p.Entries = append(p.Entries, dispatch.Entry{Agent: a[0], Ticket: c.Ref, Reason: reason})
 		}
 	}
 	return p
@@ -148,6 +152,7 @@ func (s *Sweep) dispatchTickets(ctx context.Context, sweepID string, gh *github.
 		return
 	}
 	cands := s.authoredByTheTrusted(candidatesFrom(items, cfg.Board.Columns, stacks, active), items, self)
+	s.markResume(cands, items, cfg.Board.Columns)
 	s.readThreads(ctx, gh, cands, *started) // marks Tickets waiting for a human reply
 	plan := obviousPlan(cands)
 	accepted, rejected := dispatch.Validate(plan, dispatch.World{Candidates: cands, Enabled: cfg.EnabledAgents, ActiveRepos: active})
@@ -293,15 +298,20 @@ func (s *Sweep) runFirst(ctx context.Context, sweepID string, impl *Implementer,
 // moveCard moves a card to the column a Stage maps to. A failure is logged and
 // not fatal: the PR exists, and the next Sweep sees the card still in Ready,
 // finds the PR, and leaves it to PR routing.
-func (s *Sweep) moveCard(ctx context.Context, gh *github.Client, board *github.Project, cfg api.ConfigBody, itemID, stage string) {
+func (s *Sweep) moveCard(ctx context.Context, gh *github.Client, board *github.Project, cfg api.ConfigBody, itemID, stage string) bool {
+	if cfg.Board == nil || itemID == "" {
+		return false
+	}
 	col := cfg.Board.Columns[stage]
-	if itemID == "" || col == "" {
-		return
+	if col == "" {
+		return false
 	}
 	if err := gh.MoveItem(ctx, *board, itemID, col); err != nil {
 		s.Log.Warn("move card", "stage", stage, "err", err)
 		s.say("  [warn] could not move the card to %s", stage)
+		return false
 	}
+	return true
 }
 
 // dispatchPM runs the PM on one To Do Ticket and counts the result.
@@ -315,8 +325,13 @@ func (s *Sweep) dispatchPM(ctx context.Context, sweepID string, gh *github.Clien
 		return
 	}
 	pm := s.Workers.PM(gh)
+	children, err := s.boardNow(ctx, gh, board)
+	if err != nil {
+		s.say("  [skip] %s: the Board cannot be read", e.Ticket)
+		return
+	}
 	job := CardJob{
-		Ticket: ft.Ticket, Thread: ft.Thread,
+		Ticket: ft.Ticket, Thread: ft.Thread, DoneChildren: childrenOf(children, e.Ticket),
 		Repos: active, Board: *board, Columns: cfg.Board.Columns, ItemID: itemID,
 		// A child asked for the Architect would sit unserved without one.
 		ArchitectEnabled: s.architectOn(cfg),

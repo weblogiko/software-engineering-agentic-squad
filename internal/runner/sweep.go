@@ -68,6 +68,10 @@ type Summary struct {
 	IgnoredColumns int            `json:"ignored_items"`
 	NoStatus       int            `json:"no_status"`
 	Truncated      bool           `json:"truncated"`
+	// boardTruncated is the Board page bound alone. Truncated also covers an
+	// open-PR page, which does not hide child cards, so the parent hand-back
+	// looks at this and not at Truncated. It is not part of the sweep event.
+	boardTruncated bool
 	OpenPRs        map[string]int `json:"open_prs"`
 	ActiveRepos    []string       `json:"active_repos"`
 }
@@ -167,7 +171,7 @@ func (s *Sweep) Run(ctx context.Context) (Result, error) {
 	}
 	s.report(ctx, start.ID, sum)
 	if s.Workers != nil && s.Workers.For != nil {
-		ws := s.work(ctx, start.ID, gh, board, cfg, items, activeRepos)
+		ws := s.work(ctx, start.ID, gh, board, cfg, items, activeRepos, sum.boardTruncated)
 		res.Work = &ws
 		s.say("Worked on %d squad PR(s): %d review(s), %d revision(s), %d waiting, %d need a human, %d refused, %d failed, %d Architect gate(s); started %d Agent(s) on Board Tickets.",
 			ws.Looked, ws.Reviews, ws.Revisions, ws.Waiting, ws.NeedsHuman, ws.Refused, ws.Failed, ws.Gates, ws.Dispatched)
@@ -434,7 +438,7 @@ func (s *Sweep) fetch(ctx context.Context, gh *github.Client, cfg api.ConfigBody
 	if err != nil {
 		return sum, nil, err
 	}
-	sum.BoardItems, sum.Truncated = len(items), more
+	sum.BoardItems, sum.Truncated, sum.boardTruncated = len(items), more, more
 	for _, it := range items {
 		switch st, ok := stageOf[it.Status]; {
 		case it.Status == "":
