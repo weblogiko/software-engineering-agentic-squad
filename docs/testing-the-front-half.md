@@ -48,6 +48,7 @@ Only authorised people count: the Runner's own login, and anyone GitHub reports 
 - The Architect gate on a PR does not see strangers' comments, even as context: its accepted list becomes instructions for the Implementation Agent.
 - A Ticket the Hub refuses as busy still costs a few reads per Sweep. A retry cap moves the card to Needs Human on that Sweep, with a comment, so later Sweeps leave it alone. A Sweep re-reads at most 4 Tickets per Run it may start and leaves the rest for the next Sweep.
 - Review threads are not resolved by the Architect (our Reviewer posts conversation comments, not threads).
-- A parent parked in In Progress or Planned stays there while any child card is not in Done. When every child is in Done, the next Sweep hands that parent back to the PM. It does not move the parent to Done by itself.
+- A card in In Review moves to Done only when every pull request on its squad branch in that same repo is merged. One that is still open, or was closed without merging, keeps the card in In Review. A pull request opened from a different repository is not counted.
+- A parent parked in In Progress or Planned stays there while any child card is not in Done, and also when the Board read stopped early, because a child may be missing from that page. When every child on a complete read is in Done, the next Sweep hands that parent back to the PM and tells it which children already exist so it does not file those again. It does not move the parent to Done by itself.
 - Needs a live check against real GitHub for sub-issue and blocked-by behaviour and how soon a card move shows on the Board (the offline fake cannot prove either).
 - Cursor, Python and further Stacks, QA, `squad eval` and editing config in the Hub are not built.

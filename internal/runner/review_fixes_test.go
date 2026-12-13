@@ -51,6 +51,61 @@ func (f *freshRig) move(t *testing.T, stage string) {
 	}
 }
 
+func (f *freshRig) parentInProgressWithChild(t *testing.T, childColumn string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := f.pm.GH.AddColumns(ctx, f.job.Board, []string{"Done"}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := f.pm.GH.FindProject(ctx, "acme", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.job.Board = p
+	f.job.Columns["Done"] = "Done"
+	if err := f.pm.GH.MoveItem(ctx, f.job.Board, f.job.ItemID, f.job.Columns["In Progress"]); err != nil {
+		t.Fatal(err)
+	}
+	f.repo.Issues = append(f.repo.Issues, githubtest.Issue{Number: 2, Title: "Design", Body: "d", Parent: "acme/api#1"})
+	f.fake.AddCard(f.fake.Projects[0], githubtest.Card{Type: "ISSUE", Repo: "acme/api", Number: 2, Title: "Design", State: "OPEN", Parent: "acme/api#1"}, childColumn)
+	f.s.snap.ok = false
+}
+
+func TestFreshTicketHandsAParentBackToThePM(t *testing.T) {
+	f := newFreshRig(t)
+	f.s.viewer = "squad-bot"
+	f.parentInProgressWithChild(t, "Done")
+	if _, ok := f.fresh(dispatch.AgentPM); !ok {
+		t.Fatalf("the PM was not resumed\n%s", f.out.String())
+	}
+}
+
+func TestFreshTicketRechecksChildrenBeforeResumingThePM(t *testing.T) {
+	f := newFreshRig(t)
+	f.s.viewer = "squad-bot"
+	f.parentInProgressWithChild(t, "Done")
+	ctx := context.Background()
+	items, _, err := f.pm.GH.ListItems(ctx, f.job.Board.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var childID string
+	for _, it := range items {
+		if it.Number == 2 {
+			childID = it.ID
+		}
+	}
+	if _, err := f.s.boardNow(ctx, f.pm.GH, &f.job.Board); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.pm.GH.MoveItem(ctx, f.job.Board, childID, "In Progress"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.fresh(dispatch.AgentPM); ok {
+		t.Fatal("the PM ran although a child had left Done")
+	}
+}
+
 func TestAStrangersTicketIsNeverDispatchedNotEvenAfterATrustedComment(t *testing.T) {
 	f := newFreshRig(t)
 	f.repo.Issues[0].Author, f.repo.Issues[0].Association = "mallory", "NONE"

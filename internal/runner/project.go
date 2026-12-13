@@ -5,15 +5,18 @@ import (
 	"strings"
 
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/api"
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/dispatch"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/github"
 )
 
 // advanceProject keeps the Board in step with pull requests.
 //
 // An issue card in In Review moves to Done when every pull request on its
-// squad branch is merged. An open pull request leaves the card in In Review:
-// review and revision still belong to that pull request. A pull request that
-// was closed without merging does not count, so the card stays where it is.
+// squad branch in that same repo is merged. An open pull request leaves the
+// card in In Review: review and revision still belong to that pull request.
+// A pull request closed without merging does too, including when another
+// pull request on the branch did merge. A pull request opened from a
+// different repository is not this Ticket's, even when the branch name matches.
 //
 // The move is recorded on items, which is the Board this Sweep is dispatching
 // from, so a parent parked in In Progress sees the child as Done before the
@@ -47,16 +50,18 @@ func (s *Sweep) advanceProject(ctx context.Context, gh *github.Client, board *gi
 			s.say("  [warn] %s: its pull requests were not all returned, so the card stays in In Review", ref)
 			continue
 		}
-		open, merged := 0, 0
+		allMerged := false
 		for _, pr := range prs {
-			switch pr.State {
-			case "OPEN":
-				open++
-			case "MERGED":
-				merged++
+			if !strings.EqualFold(pr.HeadRepo, it.Repo) {
+				continue
 			}
+			if pr.State != "MERGED" {
+				allMerged = false
+				break
+			}
+			allMerged = true
 		}
-		if open > 0 || merged == 0 {
+		if !allMerged {
 			continue
 		}
 		if !s.moveCard(ctx, gh, board, cfg, it.ID, "Done") {
@@ -101,4 +106,35 @@ func parentsReady(items []github.Item, columns map[string]string) map[string]boo
 		}
 	}
 	return ready
+}
+
+// markResume sets ResumePM on In Progress and Planned parents whose children
+// are all in Done. A truncated Board read does not: a child that did not fit
+// on the page would make the parent look finished.
+func (s *Sweep) markResume(cands []dispatch.Candidate, items []github.Item, columns map[string]string) {
+	ready := parentsReady(items, columns)
+	if s.snap.truncated {
+		if len(ready) > 0 {
+			s.say("  [skip] parents stay parked: the Board was not fully read, so a child may be missing")
+		}
+		return
+	}
+	for i := range cands {
+		if ready[strings.ToLower(cands[i].Ref)] && (cands[i].Stage == dispatch.StageInProgress || cands[i].Stage == dispatch.StagePlanned) {
+			cands[i].ResumePM = true
+		}
+	}
+}
+
+// childrenOf lists the child issues of parent that are on the Board.
+// Titles are untrusted Ticket text.
+func childrenOf(items []github.Item, parent string) []DoneChild {
+	var out []DoneChild
+	for _, it := range items {
+		if it.Type != "ISSUE" || !strings.EqualFold(it.Parent, parent) {
+			continue
+		}
+		out = append(out, DoneChild{Ref: ticketRef(it), Title: it.Title})
+	}
+	return out
 }

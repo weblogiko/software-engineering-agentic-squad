@@ -178,6 +178,38 @@ func TestCardSplitCreatesLinkedChildrenAndParksTheParent(t *testing.T) {
 	}
 }
 
+func TestCardPromptNamesChildrenAlreadyDone(t *testing.T) {
+	p, err := CardPrompt(CardJob{
+		Ticket:       Ticket{Key: "acme/api#1", Title: "Parent", Body: "b"},
+		Repos:        []string{"acme/api"},
+		DoneChildren: []DoneChild{{Ref: "acme/api#2", Title: "Design the API"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(p, "arrived in To Do") || !strings.Contains(p, "acme/api#2") || !strings.Contains(p, "Do not file a child that repeats") {
+		t.Fatalf("%s", p)
+	}
+}
+
+func TestCardRefusesAChildThatRepeatsOneAlreadyDone(t *testing.T) {
+	r := newPMRig(t, `{"decision":"split","summary":"again","children":[{"repo":"acme/api","title":"Design the login API","body":"b","role":"PO"}]}`)
+	r.job.DoneChildren = []DoneChild{{Ref: "acme/api#2", Title: "Design the login API"}}
+	res, err := r.pm.Card(context.Background(), r.job)
+	if err != nil || res.Outcome != CardFailed || len(r.repo.Issues) != 1 || !strings.Contains(res.Detail, "acme/api#2") {
+		t.Fatalf("%+v %v issues %d", res, err, len(r.repo.Issues))
+	}
+}
+
+func TestCardStillSplitsNewWorkWhenChildrenAreDone(t *testing.T) {
+	r := newPMRig(t, `{"decision":"split","summary":"follow up","children":[{"repo":"acme/api","title":"Build the login API","body":"b","role":"Implementation"}]}`)
+	r.job.DoneChildren = []DoneChild{{Ref: "acme/api#9", Title: "Design the login API"}}
+	res, err := r.pm.Card(context.Background(), r.job)
+	if err != nil || res.Outcome != Carded || len(res.Children) != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
 func TestCardRefusesAnUnusableAnswerWithoutWritingAnything(t *testing.T) {
 	r := newPMRig(t, `{"decision":"split","summary":"s","children":[{"repo":"evil/repo","title":"T","body":"b","role":"PO"}]}`)
 	res, err := r.pm.Card(context.Background(), r.job)

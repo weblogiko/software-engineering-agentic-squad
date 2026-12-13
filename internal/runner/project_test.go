@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/api"
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/dispatch"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/github"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/github/githubtest"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/secrets"
@@ -40,6 +41,9 @@ func TestAdvanceProjectFollowsPullRequests(t *testing.T) {
 		{name: "an open pull request", prs: []githubtest.PR{{Number: 9, State: "OPEN"}}, want: "In Review", moved: false},
 		{name: "closed without merging", prs: []githubtest.PR{{Number: 9, State: "CLOSED"}}, want: "In Review", moved: false},
 		{name: "one merged and one still open", prs: []githubtest.PR{{Number: 9, State: "MERGED"}, {Number: 10, State: "OPEN"}}, want: "In Review", moved: false},
+		{name: "one merged and one closed without merging", prs: []githubtest.PR{{Number: 9, State: "MERGED"}, {Number: 10, State: "CLOSED"}}, want: "In Review", moved: false},
+		{name: "merged on a fork", prs: []githubtest.PR{{Number: 9, State: "MERGED", HeadRepo: "fork/api"}}, want: "In Review", moved: false},
+		{name: "merged here and closed on a fork", prs: []githubtest.PR{{Number: 9, State: "MERGED"}, {Number: 10, State: "CLOSED", HeadRepo: "fork/api"}}, want: "Done", moved: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status, out := advanceChild(t, tc.prs)
@@ -92,7 +96,13 @@ func advanceChild(t *testing.T, prs []githubtest.PR) (string, string) {
 		"In Progress": "In Progress", "In Review": "In Review", "Done": "Done",
 	}}}
 	s.advanceProject(ctx, gh, &p, cfg, items, []string{"acme/api"})
-	if prs[0].State == "MERGED" && len(prs) == 1 {
+	moved := false
+	for _, it := range items {
+		if it.Number == 2 && it.Status == "Done" {
+			moved = true
+		}
+	}
+	if moved {
 		if ready := parentsReady(items, cfg.Board.Columns); !ready["acme/api#1"] {
 			t.Fatalf("parent not ready after the child moved: %v", ready)
 		}
@@ -114,4 +124,24 @@ func advanceChild(t *testing.T, prs []githubtest.PR) (string, string) {
 		t.Fatalf("parent column %q", parent)
 	}
 	return child, buf.String()
+}
+
+func TestTruncatedBoardDoesNotResumeParents(t *testing.T) {
+	cols := map[string]string{"In Progress": "In Progress", "Done": "Done"}
+	items := []github.Item{
+		{Type: "ISSUE", Repo: "acme/api", Number: 1, State: "OPEN", Status: "In Progress"},
+		{Type: "ISSUE", Repo: "acme/api", Number: 2, State: "CLOSED", Status: "Done", Parent: "acme/api#1"},
+	}
+	cands := []dispatch.Candidate{{Ref: "acme/api#1", Stage: dispatch.StageInProgress}}
+	var buf bytes.Buffer
+	s := &Sweep{Out: &buf, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), snap: boardSnapshot{truncated: true}}
+	s.markResume(cands, items, cols)
+	if cands[0].ResumePM || !strings.Contains(buf.String(), "not fully read") {
+		t.Fatalf("resume=%v %q", cands[0].ResumePM, buf.String())
+	}
+	s.snap.truncated = false
+	s.markResume(cands, items, cols)
+	if !cands[0].ResumePM {
+		t.Fatal("a complete Board did not hand the parent back")
+	}
 }

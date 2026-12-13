@@ -152,12 +152,7 @@ func (s *Sweep) dispatchTickets(ctx context.Context, sweepID string, gh *github.
 		return
 	}
 	cands := s.authoredByTheTrusted(candidatesFrom(items, cfg.Board.Columns, stacks, active), items, self)
-	resume := parentsReady(items, cfg.Board.Columns)
-	for i := range cands {
-		if resume[strings.ToLower(cands[i].Ref)] && (cands[i].Stage == dispatch.StageInProgress || cands[i].Stage == dispatch.StagePlanned) {
-			cands[i].ResumePM = true
-		}
-	}
+	s.markResume(cands, items, cfg.Board.Columns)
 	s.readThreads(ctx, gh, cands, *started) // marks Tickets waiting for a human reply
 	plan := obviousPlan(cands)
 	accepted, rejected := dispatch.Validate(plan, dispatch.World{Candidates: cands, Enabled: cfg.EnabledAgents, ActiveRepos: active})
@@ -330,8 +325,13 @@ func (s *Sweep) dispatchPM(ctx context.Context, sweepID string, gh *github.Clien
 		return
 	}
 	pm := s.Workers.PM(gh)
+	children, err := s.boardNow(ctx, gh, board)
+	if err != nil {
+		s.say("  [skip] %s: the Board cannot be read", e.Ticket)
+		return
+	}
 	job := CardJob{
-		Ticket: ft.Ticket, Thread: ft.Thread,
+		Ticket: ft.Ticket, Thread: ft.Thread, DoneChildren: childrenOf(children, e.Ticket),
 		Repos: active, Board: *board, Columns: cfg.Board.Columns, ItemID: itemID,
 		// A child asked for the Architect would sit unserved without one.
 		ArchitectEnabled: s.architectOn(cfg),

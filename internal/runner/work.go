@@ -367,9 +367,11 @@ func (s *Sweep) maxRuns() int {
 // work does everything a Sweep does with Agents: first the open squad PRs
 // (review, revise or hand to a human), then the Tickets on the Board that are
 // ready for an Agent. Both draw on one Run allowance.
-func (s *Sweep) work(ctx context.Context, sweepID string, gh *github.Client, board *github.Project, cfg api.ConfigBody, items []github.Item, active []string) WorkSummary {
+func (s *Sweep) work(ctx context.Context, sweepID string, gh *github.Client, board *github.Project, cfg api.ConfigBody, items []github.Item, active []string, boardTruncated bool) WorkSummary {
 	// The Board as read at the start of the Sweep stands until a Run starts.
-	s.snap, s.freshReads = boardSnapshot{items: items, ok: true}, 0
+	// boardTruncated is the Board page only, not the open-PR page: a parent
+	// is handed back only when every child card was in that read.
+	s.snap, s.freshReads = boardSnapshot{items: items, ok: true, truncated: boardTruncated}, 0
 	s.workGH, s.workBoard, s.workCfg, s.handed = gh, board, cfg, map[string]bool{}
 	defer func() {
 		s.workGH, s.workBoard, s.handed = nil, nil, nil
