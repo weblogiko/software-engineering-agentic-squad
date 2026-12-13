@@ -288,10 +288,9 @@ func (pm *PM) apply(ctx context.Context, job CardJob, d CardDecision, out *CardR
 	}
 	// The parent waits while its children are worked. Planned is its place when
 	// the Board has that column; most Boards do not (it is optional, decision
-	// 23), and In Progress is the fallback: it is a column the dispatcher
-	// ignores, so no Agent touches the parent. Nothing moves the parent on
-	// afterwards yet: when the children are done a human moves it, or a later
-	// slice makes the PM do it.
+	// 23), and In Progress is the fallback: it is a column no Agent touches
+	// while a child is still short of Done. When every child card is in Done,
+	// the next Sweep hands the parent back to the PM.
 	waiting := "Planned"
 	if job.stageColumn(waiting) == "" {
 		waiting = "In Progress"

@@ -189,3 +189,47 @@ func (c *Client) OpenPRs(ctx context.Context, full string) ([]PR, bool, error) {
 	}
 	return prs, d.Repository.PullRequests.PageInfo.HasNextPage, nil
 }
+
+// PRHead is a pull request found by its head branch. State is OPEN, MERGED
+// or CLOSED. Title and body are not loaded: this is only the link from a
+// Ticket's branch to the pull requests that implement it.
+type PRHead struct {
+	Number int    `json:"number"`
+	State  string `json:"state"`
+}
+
+const prsByHeadQuery = `query PRsByHead($owner: String!, $name: String!, $head: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(headRefName: $head, states: [OPEN, MERGED, CLOSED], first: 20) {
+      pageInfo { hasNextPage }
+      nodes { number state }
+    }
+  }
+}`
+
+// PRsByHead lists pull requests whose head branch is head, open, merged and
+// closed. The bool reports whether more than the page existed. A Ticket's
+// squad branch is how an issue is tied to its pull requests.
+func (c *Client) PRsByHead(ctx context.Context, full, head string) ([]PRHead, bool, error) {
+	owner, name, ok := strings.Cut(full, "/")
+	if !ok {
+		return nil, false, fmt.Errorf("github: bad repo name %q", full)
+	}
+	var d struct {
+		Repository *struct {
+			PullRequests struct {
+				PageInfo struct {
+					HasNextPage bool `json:"hasNextPage"`
+				} `json:"pageInfo"`
+				Nodes []PRHead `json:"nodes"`
+			} `json:"pullRequests"`
+		} `json:"repository"`
+	}
+	if err := c.graphql(ctx, prsByHeadQuery, map[string]any{"owner": owner, "name": name, "head": head}, &d); err != nil {
+		return nil, false, err
+	}
+	if d.Repository == nil {
+		return nil, false, fmt.Errorf("%w: repository %s", ErrNotFound, full)
+	}
+	return d.Repository.PullRequests.Nodes, d.Repository.PullRequests.PageInfo.HasNextPage, nil
+}

@@ -18,7 +18,7 @@ This is a checklist for a first real run of the PM, Product Owner, Architect, Im
 | 3 | Move the card to **Ready** yourself. Agents never do. | Implementation Run | A `squad/...` branch and a PR; the card moves to **In Review**. |
 | 4 | Nothing. | Reviewer Run on the PR | A verdict comment with a trail header. |
 | 5 | Nothing (Architect enabled). | Architect gate on a change request | A `gate go` comment with the accepted list, then Implementation revises; or `gate no_go` and the PR waits for you. |
-| 6 | Merge the PR yourself. | - | Humans merge; no Agent does. |
+| 6 | Merge the PR yourself. | The card in **In Review** moves to **Done**. A parent parked in **In Progress** goes back to the PM once every child is in **Done**. | Humans merge; no Agent does. The next Sweep moves the card. |
 
 ## Where to look
 
@@ -48,6 +48,6 @@ Only authorised people count: the Runner's own login, and anyone GitHub reports 
 - The Architect gate on a PR does not see strangers' comments, even as context: its accepted list becomes instructions for the Implementation Agent.
 - A Ticket the Hub refuses as busy still costs a few reads per Sweep. A retry cap moves the card to Needs Human on that Sweep, with a comment, so later Sweeps leave it alone. A Sweep re-reads at most 4 Tickets per Run it may start and leaves the rest for the next Sweep.
 - Review threads are not resolved by the Architect (our Reviewer posts conversation comments, not threads).
-- A PM split's "waiting" parent is not moved on automatically when the children finish.
+- A parent parked in In Progress or Planned stays there while any child card is not in Done. When every child is in Done, the next Sweep hands that parent back to the PM. It does not move the parent to Done by itself.
 - Needs a live check against real GitHub for sub-issue and blocked-by behaviour and how soon a card move shows on the Board (the offline fake cannot prove either).
 - Cursor, Python and further Stacks, QA, `squad eval` and editing config in the Hub are not built.

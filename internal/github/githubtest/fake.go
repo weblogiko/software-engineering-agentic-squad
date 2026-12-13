@@ -106,8 +106,10 @@ type PR struct {
 	Title  string
 	Author string
 	Draft  bool
-	// Closed marks a PR that is not open (state MERGED).
+	// Closed marks a PR that is not open (state MERGED). State, when set, is
+	// the GraphQL state (OPEN, MERGED or CLOSED) and wins over Closed.
 	Closed  bool
+	State   string
 	HeadSHA string
 	// Head and Base are the branches of a PR opened through the API.
 	Head, Base string
@@ -787,6 +789,31 @@ func (f *Fake) graphql(w http.ResponseWriter, r *http.Request) {
 			"reviewThreads": map[string]any{"pageInfo": pageInfo(tHP, tSt), "nodes": threadNodes(tPage)},
 			"commits":       map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"statusCheckRollup": rollup}}}},
 		}}}})
+	case strings.Contains(req.Query, "PRsByHead"):
+		owner, _ := req.Variables["owner"].(string)
+		name, _ := req.Variables["name"].(string)
+		head, _ := req.Variables["head"].(string)
+		repo := f.Repos[owner+"/"+name]
+		if repo == nil {
+			jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": nil}})
+			return
+		}
+		nodes := []any{}
+		for _, p := range repo.PRs {
+			if p.Head != head {
+				continue
+			}
+			state := "OPEN"
+			switch {
+			case p.State != "":
+				state = p.State
+			case p.Closed:
+				state = "MERGED"
+			}
+			nodes = append(nodes, map[string]any{"number": p.Number, "state": state})
+		}
+		jsonOut(w, 200, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequests": map[string]any{
+			"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}}}})
 	case strings.Contains(req.Query, "pullRequests"):
 		owner, _ := req.Variables["owner"].(string)
 		name, _ := req.Variables["name"].(string)

@@ -56,6 +56,9 @@ type Candidate struct {
 	NeedsHuman bool
 	// Busy is true when a Run is already in progress on the Ticket (Run Ledger).
 	Busy bool
+	// ResumePM is true when this In Progress or Planned card is a parent whose
+	// children are all in Done, so the PM reads it again.
+	ResumePM bool
 	// WaitingForReply is true when an Agent asked a question (or handed the
 	// Ticket to a human) and no human has commented since: see
 	// WaitingForReply in thread.go. No Agent acts until that changes.
@@ -66,7 +69,8 @@ type Candidate struct {
 
 // Allowed returns the Agents that may act on the Ticket given where it is:
 // the deterministic part of routing. Empty means nobody should (a column the
-// squad ignores, Needs Human, In Progress, or a Role/Stage mismatch).
+// squad ignores, Needs Human, an In Progress card whose children are not done,
+// or a Role/Stage mismatch).
 func (c Candidate) Allowed() []string {
 	if c.NeedsHuman || c.WaitingForReply {
 		return nil
@@ -83,9 +87,16 @@ func (c Candidate) Allowed() []string {
 		}
 		// A Refining card whose Role is Implementation waits for a human to
 		// move it to Ready.
-	case StageReady, StagePlanned:
+	case StageInProgress, StagePlanned:
+		// A parent parked here goes back to the PM once every child is in Done.
+		// Until then the column is ignored, so no Agent touches the parent
+		// while its children are still being worked.
+		if c.ResumePM {
+			return []string{AgentPM}
+		}
+	case StageReady:
 		// Implementation starts only from a card a human moved to Ready.
-		if c.Stage == StageReady && c.Stack != "" && (c.Role == "" || c.Role == RoleImplementation) {
+		if c.Stack != "" && (c.Role == "" || c.Role == RoleImplementation) {
 			return []string{ImplementationPrefix + c.Stack}
 		}
 	}

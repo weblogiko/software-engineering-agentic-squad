@@ -380,6 +380,10 @@ func (s *Sweep) work(ctx context.Context, sweepID string, gh *github.Client, boa
 	// announced, and a Sweep that spends its allowance on PR Runs must not make
 	// every such Ticket drop off it.
 	needsHuman := s.noteNeedsHuman(ctx, sweepID, cfg, items, active)
+	// In Review cards whose pull requests are all merged move to Done before
+	// anyone is dispatched, so a parent parked in In Progress sees those
+	// children as Done in this same Sweep.
+	s.advanceProject(ctx, gh, board, cfg, items, active)
 	sum, started, stopped := s.workPRs(ctx, sweepID, gh, active, cfg.Repos, cfg.EnabledAgents, needsHuman)
 	if !stopped {
 		s.dispatchTickets(ctx, sweepID, gh, board, cfg, items, active, &started, &sum)

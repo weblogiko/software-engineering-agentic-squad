@@ -43,6 +43,8 @@ func TestAllowedFollowsStageAndRole(t *testing.T) {
 		"ready with no stack":             {Candidate{Stage: StageReady}, nil},
 		"planned is not started":          {Candidate{Stage: StagePlanned, Stack: "go"}, nil},
 		"in progress is left alone":       {Candidate{Stage: StageInProgress, Stack: "go"}, nil},
+		"in progress returns to the PM":   {Candidate{Stage: StageInProgress, ResumePM: true}, []string{AgentPM}},
+		"planned returns to the PM":       {Candidate{Stage: StagePlanned, ResumePM: true}, []string{AgentPM}},
 		"an ignored column":               {Candidate{Stage: ""}, nil},
 		"needs human is ignored":          {Candidate{Stage: StageToDo, NeedsHuman: true}, nil},
 	} {
