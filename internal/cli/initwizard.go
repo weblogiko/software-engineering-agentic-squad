@@ -116,6 +116,7 @@ func runWizard(ctx context.Context, e *Env, u *initUI, f initFlags, st *initStat
 func revisitFlags(f initFlags) initFlags {
 	f.platforms, f.claudePath, f.grokPath = "", "", ""
 	f.board, f.repos, f.agents, f.interval = "", "", "", 0
+	f.updateBoard.value = ""
 	f.replaceToken = false
 	return f
 }
@@ -381,9 +382,27 @@ func wizBoard(ctx context.Context, u *initUI, f initFlags, st *initState) error 
 	u.say("  https://github.com/orgs/acme/projects/3   ->  acme/3")
 	u.say("  https://github.com/users/jane/projects/1  ->  jane/1")
 	u.say("Don't have one yet? Create it at https://github.com/new/project (a Board layout), then come back.")
+	stored := storedBoards(st.active.Body)
+	if len(stored) > 0 {
+		var labels []string
+		for _, b := range stored {
+			labels = append(labels, fmt.Sprintf("%s/%d", b.owner, b.project))
+		}
+		u.say("Boards already set up: %s.", strings.Join(labels, ", "))
+		u.say("Name the Project this run adds or updates. Press Enter to take the first one.")
+	}
 	def := f.board
-	if def == "" && st.want.Board != nil {
+	if def == "" {
+		def = f.updateBoard.value
+	}
+	if def == "" && st.namedOwner != "" {
+		def = fmt.Sprintf("%s/%d", st.namedOwner, st.namedProject)
+	}
+	if def == "" && st.want.Board != nil && len(st.want.Boards) == 0 {
 		def = fmt.Sprintf("%s/%d", st.want.Board.Owner, st.want.Board.Project)
+	}
+	if def == "" && len(stored) > 0 {
+		def = fmt.Sprintf("%s/%d", stored[0].owner, stored[0].project)
 	}
 	for {
 		ans, err := u.line("Which Project?", def)
@@ -401,10 +420,43 @@ func wizBoard(ctx context.Context, u *initUI, f initFlags, st *initState) error 
 			u.say("Check the owner and number, and that your token can see that Project.")
 			continue
 		}
-		if st.want.Board == nil || st.want.Board.Owner != owner || st.want.Board.Project != n {
-			st.want.Board = &api.BoardRef{Kind: api.BoardKindGitHubProjects, Owner: owner, Project: n, Columns: map[string]string{}}
+		mode := "single"
+		explicit := st.active.Body.Board == nil && len(st.active.Body.Boards) > 0
+		sameStored := len(stored) == 1 && strings.EqualFold(stored[0].owner, owner) && stored[0].project == n
+		switch {
+		case explicit:
+			mode = "update"
+		case len(stored) == 1 && !sameStored:
+			keep, err := u.yesNo(fmt.Sprintf("Keep %s/%d and add this Project as another Board?", stored[0].owner, stored[0].project), false)
+			if err != nil {
+				return err
+			}
+			if keep {
+				mode = "add"
+			}
 		}
+		if fmt.Sprintf("%s/%d", st.namedOwner, st.namedProject) != fmt.Sprintf("%s/%d", owner, n) || st.boardMode != mode {
+			st.attachment, st.attachmentSet = nil, false
+		}
+		st.boardMode = mode
+		st.touchBoard = true
 		st.proj = proj
+		st.columnIndex = -1
+		if mode == "single" {
+			if len(st.want.Boards) > 0 {
+				st.want.Repos = append([]api.RepoRef{}, st.active.Body.Repos...)
+				st.want.Boards = nil
+			}
+			keep := st.want.Board != nil && strings.EqualFold(st.want.Board.Owner, owner) && st.want.Board.Project == n
+			if !keep {
+				st.want.Board = &api.BoardRef{Kind: api.BoardKindGitHubProjects, Owner: owner, Project: n, Columns: map[string]string{}}
+				st.namedOwner, st.namedProject = owner, n
+			} else {
+				st.namedOwner, st.namedProject = st.want.Board.Owner, st.want.Board.Project
+			}
+		} else {
+			st.namedOwner, st.namedProject = owner, n
+		}
 		names := make([]string, 0, len(proj.Columns))
 		for _, c := range proj.Columns {
 			names = append(names, c.Name)
@@ -424,9 +476,33 @@ func wizBoard(ctx context.Context, u *initUI, f initFlags, st *initState) error 
 	}
 }
 
+// storedBoard is one Board already in the active config, for the wizard to show.
+type storedBoard struct {
+	owner   string
+	project int
+	repos   []string
+}
+
+func storedBoards(c api.ConfigBody) []storedBoard {
+	if c.Board == nil && len(c.Boards) > 0 {
+		var out []storedBoard
+		for _, b := range c.Boards {
+			out = append(out, storedBoard{owner: b.Owner, project: b.Project, repos: append([]string{}, b.Repos...)})
+		}
+		return out
+	}
+	if c.Board != nil {
+		return []storedBoard{{owner: c.Board.Owner, project: c.Board.Project, repos: repoNames(c.Repos)}}
+	}
+	return nil
+}
+
 // ---- 4. Repos ----
 
 func wizRepos(ctx context.Context, u *initUI, f initFlags, st *initState) error {
+	if st.boardMode == "add" || st.boardMode == "update" {
+		return wizAttachedRepos(ctx, u, f, st)
+	}
 	u.step(4, "Repositories to watch")
 	u.say("Which GitHub repositories should the Squad work on? Give them as owner/name.")
 	u.say("")
@@ -505,6 +581,177 @@ func wizRepos(ctx context.Context, u *initUI, f initFlags, st *initState) error 
 	if len(st.want.Repos) == 0 {
 		u.say("No repositories yet. The Squad will have nothing to work on until you add one.")
 	}
+	return nil
+}
+
+// wizAttachedRepos asks for the repos of the one Board this run adds or updates.
+// Other Boards are shown and left alone. The squad-wide list becomes the union.
+func wizAttachedRepos(ctx context.Context, u *initUI, f initFlags, st *initState) error {
+	u.step(4, "Repositories to watch")
+	u.say("Which repositories should this Board work on? Give them as owner/name.")
+	u.say("A repository can be on more than one Board. Its language is stored once, for the whole squad.")
+	u.say("")
+	u.say("For each repo I check that your token can push to it and that its default branch")
+	u.say("is protected, because the Squad may open pull requests but must never be able to")
+	u.say("merge them: that is always your job. Protection should require resolved")
+	u.say("conversations before merging (Settings > Branches).")
+	u.say("")
+	for _, b := range storedBoards(st.active.Body) {
+		if st.boardMode == "update" && strings.EqualFold(b.owner, st.namedOwner) && b.project == st.namedProject {
+			continue
+		}
+		label := "(none)"
+		if len(b.repos) > 0 {
+			label = strings.Join(b.repos, ", ")
+		}
+		u.say("  %s/%d: %s (unchanged)", b.owner, b.project, label)
+	}
+	var keep []api.RepoRef
+	switch {
+	case f.repos != "":
+		keep = parseRepos(f.repos)
+	case st.attachmentSet:
+		keep = st.attachment
+	case st.boardMode == "update":
+		keep = reposOf(st.active.Body.Repos, reposOn(st.active.Body, st.namedOwner, st.namedProject))
+	}
+	chosen := []api.RepoRef{}
+	if len(keep) > 0 {
+		var names []string
+		for _, r := range keep {
+			names = append(names, r.FullName)
+		}
+		u.say("Currently on this Board: %s", strings.Join(names, ", "))
+		ok, err := u.yesNo("Keep these (they will be checked again)?", true)
+		if err != nil {
+			return err
+		}
+		if ok {
+			for _, r := range keep {
+				added, stack, err := acceptRepo(ctx, u, st, r.FullName, r.Stack, true)
+				if err != nil {
+					return err
+				}
+				if added {
+					chosen = append(chosen, api.RepoRef{FullName: storedRepoName(st, r.FullName), Stack: stack})
+				}
+			}
+		}
+	}
+	u.say("")
+	u.say("Add each repository as owner/name. Press Enter to accept [continue] and go on.")
+	if err := u.finishAttachment(ctx, st, chosen); err != nil {
+		return err
+	}
+	for {
+		name, err := u.line("Repository (owner/name)", "continue")
+		if err != nil {
+			return err
+		}
+		if name == "" || strings.EqualFold(name, "continue") {
+			break
+		}
+		if !validRepoName(name) {
+			u.say("A repository looks like owner/name, for example acme/api.")
+			continue
+		}
+		if repoListed(chosen, name) {
+			u.say("%s is already in the list.", name)
+			continue
+		}
+		added, stack, err := acceptRepo(ctx, u, st, name, "", false)
+		if err != nil {
+			return err
+		}
+		if !added {
+			continue
+		}
+		chosen = append(chosen, api.RepoRef{FullName: storedRepoName(st, name), Stack: stack})
+		if err := u.finishAttachment(ctx, st, chosen); err != nil {
+			u.say("%s.", err.Error())
+			chosen = chosen[:len(chosen)-1]
+			continue
+		}
+	}
+	if len(chosen) == 0 {
+		u.say("This Board has no repositories yet.")
+	}
+	return u.finishAttachment(ctx, st, chosen)
+}
+
+func reposOn(c api.ConfigBody, owner string, n int) []string {
+	for _, b := range c.Boards {
+		if strings.EqualFold(b.Owner, owner) && b.Project == n {
+			return b.Repos
+		}
+	}
+	return nil
+}
+
+func storedRepoName(st *initState, name string) string {
+	for _, r := range st.active.Body.Repos {
+		if strings.EqualFold(r.FullName, name) {
+			return r.FullName
+		}
+	}
+	return name
+}
+
+// acceptRepo checks one repo. knownStack, when set, is kept and not asked again.
+func acceptRepo(ctx context.Context, u *initUI, st *initState, name, knownStack string, haveStack bool) (bool, string, error) {
+	c := runner.CheckRepo(ctx, st.gh, st.newHost, name)
+	if c.Status != api.CheckOK {
+		added, err := wizRepoProblem(ctx, u, st, name, c)
+		if err != nil || !added {
+			return false, "", err
+		}
+	} else {
+		u.say("  [OK] %s%s", name, detail(c.Detail))
+	}
+	if haveStack {
+		for _, r := range st.active.Body.Repos {
+			if strings.EqualFold(r.FullName, name) && r.Stack != "" {
+				return true, r.Stack, nil
+			}
+		}
+		if knownStack != "" {
+			return true, knownStack, nil
+		}
+	}
+	for _, r := range st.active.Body.Repos {
+		if strings.EqualFold(r.FullName, name) && r.Stack != "" {
+			return true, r.Stack, nil
+		}
+	}
+	stack, err := wizStack(u, name)
+	return err == nil, stack, err
+}
+
+func (u *initUI) finishAttachment(ctx context.Context, st *initState, chosen []api.RepoRef) error {
+	_ = ctx
+	agents := st.want.EnabledAgents
+	var (
+		body api.ConfigBody
+		plan boardPlan
+		err  error
+	)
+	switch st.boardMode {
+	case "add":
+		body, plan, err = addSecondBoard(st.active.Body, st.namedOwner, st.namedProject, chosen)
+	case "update":
+		body, plan, err = updateBoardEntry(st.active.Body, st.namedOwner, st.namedProject, chosen, true)
+	default:
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	body.EnabledAgents = agents
+	st.want = body
+	st.attachment = append([]api.RepoRef{}, chosen...)
+	st.attachmentSet = true
+	st.columnIndex = plan.columnIndex
+	st.warnEmptyNew = plan.warnEmptyNew
 	return nil
 }
 
@@ -685,8 +932,23 @@ func wizConfirm(u *initUI, st *initState) (bool, error) {
 	} else {
 		u.say("  GitHub token:  keep the stored one")
 	}
-	u.say("  Project board: %s/%d", st.want.Board.Owner, st.want.Board.Project)
+	if len(st.want.Boards) > 0 {
+		for _, b := range st.want.Boards {
+			mark := ""
+			if !(strings.EqualFold(b.Owner, st.namedOwner) && b.Project == st.namedProject) {
+				mark = " (unchanged)"
+			}
+			repos := "none"
+			if len(b.Repos) > 0 {
+				repos = strings.Join(b.Repos, ", ")
+			}
+			u.say("  Project board: %s/%d%s: %s", b.Owner, b.Project, mark, repos)
+		}
+	} else if st.want.Board != nil {
+		u.say("  Project board: %s/%d", st.want.Board.Owner, st.want.Board.Project)
+	}
 	if _, missing := github.ResolveColumns(api.MandatoryStages, st.proj.Columns); len(missing) > 0 {
+
 		u.say("                 add columns: %s", strings.Join(missing, ", "))
 	}
 	if len(st.want.Repos) == 0 {

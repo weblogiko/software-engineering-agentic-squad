@@ -4,6 +4,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -68,8 +69,33 @@ type ConfigBody struct {
 	// EnabledAgents lists the Agents allowed to run. Empty means none.
 	EnabledAgents []string  `json:"enabled_agents"`
 	Repos         []RepoRef `json:"repos"`
-	// Board is where Tickets live. Nil until `squad init` has set it up.
+	// Board is the single Board (shape 1). Nil until `squad init` has set one
+	// up, and nil when Boards holds the list (shape 2). ADR 0007.
 	Board *BoardRef `json:"board,omitempty"`
+	// Boards is shape 2: each entry is one Board plus the monitored repos
+	// attached to it. Absent or empty, together with Board, is shape 1; both
+	// absent is the seeded default, which has no Board yet.
+	Boards []BoardEntry `json:"boards,omitempty"`
+	// legacyBoardRepos is set when raw JSON put a repos list on board. A typed
+	// field would hide that list, so Validate rejects the body instead of
+	// treating it as shape 1 (ADR 0007).
+	legacyBoardRepos bool
+}
+
+// BoardEntry is one Board in a multi-Board config, plus the monitored repo
+// names whose Tickets on that Board the Sweep may work. Names are not a copy
+// of the repo record: stack and pending-or-active stay on ConfigBody.Repos.
+type BoardEntry struct {
+	Kind    string            `json:"kind"`
+	Owner   string            `json:"owner"`
+	Project int               `json:"project"`
+	Columns map[string]string `json:"columns"`
+	Repos   []string          `json:"repos"`
+}
+
+// Ref is the Board identity and column map, without the attached repo names.
+func (b BoardEntry) Ref() BoardRef {
+	return BoardRef{Kind: b.Kind, Owner: b.Owner, Project: b.Project, Columns: b.Columns}
 }
 
 // Stages are the fixed pipeline steps (CONTEXT.md). Only their mapping onto a
@@ -94,6 +120,13 @@ type BoardRef struct {
 const BoardKindGitHubProjects = "github-projects"
 
 func (b BoardRef) validate() error {
+	if err := b.validateIdentity(); err != nil {
+		return err
+	}
+	return b.validateColumns()
+}
+
+func (b BoardRef) validateIdentity() error {
 	if b.Kind != BoardKindGitHubProjects {
 		return fmt.Errorf("board.kind %q is not supported (only %s)", b.Kind, BoardKindGitHubProjects)
 	}
@@ -103,6 +136,10 @@ func (b BoardRef) validate() error {
 	if b.Project < 1 {
 		return errors.New("board.project must be a Project number of 1 or more")
 	}
+	return nil
+}
+
+func (b BoardRef) validateColumns() error {
 	known := map[string]bool{}
 	for _, st := range append(append([]string{}, MandatoryStages...), OptionalStages...) {
 		known[st] = true
@@ -143,7 +180,13 @@ var (
 
 // Validate checks a configuration. The Runner calls this on what it fetched
 // and keeps its previous config if it fails (docs/hub-api.md).
-func (c ConfigBody) Validate() error {
+func (c ConfigBody) Validate() error { return c.validate(true) }
+
+// ValidateReady is Validate before columns exist. `squad init` calls it while
+// the Board it is about to create still has an empty column map.
+func (c ConfigBody) ValidateReady() error { return c.validate(false) }
+
+func (c ConfigBody) validate(columns bool) error {
 	if c.Concurrency < 1 || c.Concurrency > 64 {
 		return fmt.Errorf("concurrency %d out of range 1-64", c.Concurrency)
 	}
@@ -160,8 +203,18 @@ func (c ConfigBody) Validate() error {
 		}
 		seen[a] = true
 	}
+	if c.Board != nil && len(c.Boards) > 0 {
+		return errors.New("board and boards cannot both be set")
+	}
+	if c.legacyBoardRepos {
+		return errors.New("board must not list repos")
+	}
 	if c.Board != nil {
-		if err := c.Board.validate(); err != nil {
+		if columns {
+			if err := c.Board.validate(); err != nil {
+				return err
+			}
+		} else if err := c.Board.validateIdentity(); err != nil {
 			return err
 		}
 	}
@@ -175,7 +228,70 @@ func (c ConfigBody) Validate() error {
 		}
 		repos[strings.ToLower(r.FullName)] = true
 	}
+	if len(c.Boards) > 0 {
+		if err := c.validateBoards(columns, repos); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// UnmarshalJSON decodes a config body and remembers a repos list sitting on
+// the legacy board object. That list is not a field of BoardRef, so a plain
+// decode would drop it and accept the body as shape 1 (ADR 0007).
+func (c *ConfigBody) UnmarshalJSON(data []byte) error {
+	type alias ConfigBody
+	var a alias
+	if err := json.Unmarshal(data, &a); err != nil {
+		return err
+	}
+	*c = ConfigBody(a)
+	c.legacyBoardRepos = boardObjectHasRepos(data)
+	return nil
+}
+
+// MarshalJSON re-emits a repos list on board when one was decoded, so the
+// rejection survives the Hub handing the body back to the Runner.
+func (c ConfigBody) MarshalJSON() ([]byte, error) {
+	type alias ConfigBody
+	b, err := json.Marshal(alias(c))
+	if err != nil || !c.legacyBoardRepos {
+		return b, err
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	board, ok := m["board"]
+	if !ok {
+		return b, nil
+	}
+	var bm map[string]json.RawMessage
+	if err := json.Unmarshal(board, &bm); err != nil {
+		return nil, err
+	}
+	bm["repos"] = []byte("[]")
+	bb, err := json.Marshal(bm)
+	if err != nil {
+		return nil, err
+	}
+	m["board"] = bb
+	return json.Marshal(m)
+}
+
+func boardObjectHasRepos(raw []byte) bool {
+	var peek struct {
+		Board json.RawMessage `json:"board"`
+	}
+	if json.Unmarshal(raw, &peek) != nil || len(peek.Board) == 0 || string(peek.Board) == "null" {
+		return false
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(peek.Board, &obj) != nil {
+		return false
+	}
+	_, ok := obj["repos"]
+	return ok
 }
 
 // AgentEnabled reports whether the named Agent may run.

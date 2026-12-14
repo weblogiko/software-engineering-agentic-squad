@@ -186,7 +186,8 @@ One binary, `squad`. Only the first seven commands exist so far; the rest are th
 
 Nothing is changed on your machine or on GitHub until you confirm, so you can type `quit` (or `q`, or `exit`) at any question to stop with nothing changed, or `back` (or `b`) to return to the previous step with your answers kept. After you confirm, it adds any missing board columns, writes the Hub configuration and the host config, generates the Hub-Runner secret, and installs the schedule last (`launchd` on macOS, a `systemd` timer on Linux, `cron` as fallback). It is **idempotent**: run it again and each question suggests your current answer, only what differs is changed, and it never duplicates a job or column. It never deletes anything. There is no dry-run flag. The Hub creates its self-signed certificate the first time you run `squad hub serve`.
 
-For scripts there is a non-interactive form: `squad init --non-interactive --token-stdin` with `--platforms` (`claude` or `grok`, one of them), `--grok-path`, `--board`, `--repos`, `--agents`, `--interval` and `--ack-unprotected` (see `squad init --help`). It runs the same checks and stops at the first failure. There is no flag that takes the token itself, so it never appears in a command line.
+For scripts there is a non-interactive form: `squad init --non-interactive --token-stdin` with `--platforms` (`claude` or `grok`, one of them), `--grok-path`, `--board`, `--update-board`, `--repos`, `--agents`, `--interval` and `--ack-unprotected` (see `squad init --help`). It runs the same checks and stops at the first failure. `--board` sets the single Board. Once the config stores several Boards, `--update-board owner/number` adds or updates that one Board and leaves the others in place, and `--repos` then replaces that Board's repos. There is no flag that takes the token itself, so it never appears in a command line.
+
 
 ### Install details
 

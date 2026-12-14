@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -34,12 +35,31 @@ type initFlags struct {
 	claudePath     string
 	grokPath       string
 	board          string
+	updateBoard    onceString
 	repos          string
+	reposSet       bool
 	agents         string
 	interval       int
 	ackUnprotected string
 	tokenStdin     bool
 	replaceToken   bool
+}
+
+// onceString records a flag that may be passed only once, including when the
+// value is empty.
+type onceString struct {
+	value string
+	sets  int
+}
+
+func (o *onceString) String() string { return o.value }
+func (o *onceString) Set(s string) error {
+	if o.sets > 0 {
+		return errors.New("--update-board may be passed only once")
+	}
+	o.sets++
+	o.value = s
+	return nil
 }
 
 // initUI reads answers and prints progress.
@@ -103,17 +123,25 @@ func (u *initUI) line(question, def string) (string, error) {
 
 // initState is everything gathered and checked, ready to apply.
 type initState struct {
-	p          config.Paths
-	host       config.Config // as on disk
-	hostExists bool
-	newHost    config.Config // as wanted
-	store      *hub.Store
-	active     api.ConfigResponse
-	want       api.ConfigBody
-	token      secrets.Secret
-	tokenIsNew bool
-	gh         *github.Client
-	proj       github.Project
+	p             config.Paths
+	host          config.Config // as on disk
+	hostExists    bool
+	newHost       config.Config // as wanted
+	store         *hub.Store
+	active        api.ConfigResponse
+	want          api.ConfigBody
+	token         secrets.Secret
+	tokenIsNew    bool
+	gh            *github.Client
+	proj          github.Project
+	touchBoard    bool
+	columnIndex   int
+	namedOwner    string
+	namedProject  int
+	boardMode     string
+	attachment    []api.RepoRef
+	attachmentSet bool
+	warnEmptyNew  bool
 }
 
 // runInit is `squad init`: it sets up this machine, and is safe to run again.
@@ -128,6 +156,7 @@ func runInit(ctx context.Context, e *Env, args []string) error {
 	fs.StringVar(&f.claudePath, "claude-path", "", "absolute path of the claude CLI (default: look it up on PATH)")
 	fs.StringVar(&f.grokPath, "grok-path", "", "absolute path of the Grok launcher, the agent command")
 	fs.StringVar(&f.board, "board", "", "GitHub Project as owner/number, for example acme/1")
+	fs.Var(&f.updateBoard, "update-board", "add or update one Board as owner/number, leaving any others in place")
 	fs.StringVar(&f.repos, "repos", "", "monitored repos, comma separated owner/name[:stack]")
 	fs.StringVar(&f.agents, "agents", "", "Agents to enable, comma separated (empty keeps the current list)")
 	fs.IntVar(&f.interval, "interval", 0, "minutes between Sweeps (default 30, minimum 2)")
@@ -139,6 +168,14 @@ func runInit(ctx context.Context, e *Env, args []string) error {
 	}
 	if fs.NArg() != 0 {
 		return usageErr("takes no arguments")
+	}
+	fs.Visit(func(fl *flag.Flag) {
+		if fl.Name == "repos" {
+			f.reposSet = true
+		}
+	})
+	if f.board != "" && f.updateBoard.value != "" {
+		return usageErr("--update-board cannot be combined with --board")
 	}
 	p, err := e.Paths()
 	if err != nil {
@@ -153,7 +190,7 @@ func runInit(ctx context.Context, e *Env, args []string) error {
 		return usageErr("squad init is a guided setup and needs a terminal. To run it from a script, use --non-interactive with the flags (see --help) and --token-stdin")
 	}
 
-	st := &initState{p: p}
+	st := &initState{p: p, columnIndex: -1}
 	st.host, st.hostExists, err = config.Load(p.ConfigFile)
 	if err != nil {
 		return err
@@ -375,26 +412,23 @@ func checkFromFlags(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 		return usageErr("%v", err)
 	}
 
-	if f.board != "" {
-		owner, n, err := parseBoard(f.board)
-		if err != nil {
-			return usageErr("--board: %v", err)
+	body, plan, err := planFromFlags(st.active.Body, f)
+	if err != nil {
+		var use flagUseError
+		if errors.As(err, &use) {
+			return usageErr("%s", use.msg)
 		}
-		if st.want.Board == nil || st.want.Board.Owner != owner || st.want.Board.Project != n {
-			st.want.Board = &api.BoardRef{Kind: api.BoardKindGitHubProjects, Owner: owner, Project: n, Columns: map[string]string{}}
-		}
+		return err
 	}
-	if f.repos != "" {
-		st.want.Repos = parseRepos(f.repos)
-	}
-	if f.agents != "" {
-		st.want.EnabledAgents = splitList(f.agents)
-	}
-	if err := func() error { x := cloneConfig(st.want); x.Board = nil; return x.Validate() }(); err != nil {
+	st.want = body
+	st.touchBoard = plan.touch
+	st.columnIndex = plan.columnIndex
+	st.namedOwner = plan.owner
+	st.namedProject = plan.project
+	st.boardMode = plan.mode
+	st.warnEmptyNew = plan.warnEmptyNew
+	if err := st.want.ValidateReady(); err != nil {
 		return usageErr("%v", err)
-	}
-	if st.want.Board == nil {
-		return usageErr("a Board is required: pass --board owner/number")
 	}
 
 	u.say("Checking this machine:")
@@ -452,16 +486,18 @@ func checkFromFlags(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 	}
 	u.say("  [OK] github: token: valid for %s; scopes repo and project", oneLineText(viewer.Login))
 
-	st.proj, err = st.gh.FindProject(ctx, st.want.Board.Owner, st.want.Board.Project)
-	if err != nil {
-		return fmt.Errorf("cannot read the Board (%s project %d): %w", st.want.Board.Owner, st.want.Board.Project, err)
+	if st.touchBoard {
+		st.proj, err = st.gh.FindProject(ctx, st.namedOwner, st.namedProject)
+		if err != nil {
+			return fmt.Errorf("cannot read the Board (%s project %d): %w", st.namedOwner, st.namedProject, err)
+		}
+		u.say("  [OK] board: project: %s project %d is readable", oneLineText(st.proj.Owner), st.proj.Number)
 	}
-	u.say("  [OK] board: project: %s project %d is readable", oneLineText(st.proj.Owner), st.proj.Number)
 
 	for _, r := range st.want.Repos {
 		report(runner.CheckRepo(ctx, st.gh, st.newHost, r.FullName))
 	}
-	if len(st.want.Repos) == 0 {
+	if len(st.want.Repos) == 0 || st.warnEmptyNew {
 		u.say("  [WARN] repos: none are monitored yet; add some with --repos")
 	}
 	if len(problems) > 0 {
@@ -490,22 +526,37 @@ func applyInit(ctx context.Context, e *Env, u *initUI, st *initState) error {
 		u.say("  [unchanged] GitHub token")
 	}
 
-	cols, created, err := ensureColumns(ctx, st.gh, st.proj)
-	if err != nil {
-		return err
+	if st.touchBoard {
+		cols, created, err := ensureColumns(ctx, st.gh, st.proj)
+		if err != nil {
+			return err
+		}
+		if st.columnIndex >= 0 && st.columnIndex < len(st.want.Boards) {
+			label := fmt.Sprintf("%s/%d", st.want.Boards[st.columnIndex].Owner, st.want.Boards[st.columnIndex].Project)
+			if len(created) > 0 {
+				u.say("  [done] Board %s: added column(s) %s (existing cards keep their status)", label, strings.Join(created, ", "))
+			} else {
+				u.say("  [unchanged] Board %s columns", label)
+			}
+			st.want.Boards[st.columnIndex].Columns = cols
+		} else if st.want.Board != nil {
+			if len(created) > 0 {
+				u.say("  [done] Board: added column(s) %s (existing cards keep their status)", strings.Join(created, ", "))
+			} else {
+				u.say("  [unchanged] Board columns")
+			}
+			st.want.Board.Columns = cols
+		}
 	}
-	if len(created) > 0 {
-		u.say("  [done] Board: added column(s) %s (existing cards keep their status)", strings.Join(created, ", "))
-	} else {
-		u.say("  [unchanged] Board columns")
-	}
-	st.want.Board.Columns = cols
 
 	if err := st.want.Validate(); err != nil {
 		return fmt.Errorf("the resulting Hub configuration is invalid: %w", err)
 	}
 	if !reflect.DeepEqual(normalise(st.want), normalise(st.active.Body)) {
-		v, err := st.store.AddConfigVersion(st.want, "host", "squad init")
+		v, err := st.store.AddConfigVersionFrom(st.want, "host", "squad init", st.active.Version)
+		if errors.Is(err, hub.ErrConfigChanged) {
+			return errors.New("the config changed; run squad init again")
+		}
 		if err != nil {
 			return err
 		}
@@ -527,6 +578,7 @@ func applyInit(ctx context.Context, e *Env, u *initUI, st *initState) error {
 
 	// The schedule goes in last.
 	var exe string
+	var err error
 	if e.Executable != nil {
 		exe, err = e.Executable()
 	} else {
@@ -616,6 +668,17 @@ func normalise(c api.ConfigBody) api.ConfigBody {
 	}
 	if c.Repos == nil {
 		c.Repos = []api.RepoRef{}
+	}
+	if c.Boards == nil {
+		c.Boards = []api.BoardEntry{}
+	}
+	for i := range c.Boards {
+		if c.Boards[i].Repos == nil {
+			c.Boards[i].Repos = []string{}
+		}
+		if c.Boards[i].Columns == nil {
+			c.Boards[i].Columns = map[string]string{}
+		}
 	}
 	return c
 }
