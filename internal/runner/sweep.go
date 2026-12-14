@@ -24,6 +24,9 @@ import (
 // Fetch limits keep one Sweep bounded however large a Board or repo is.
 const (
 	maxItems = 1000
+	// finishSummaryMax matches Store.FinishSweep. A larger body is refused
+	// and the lease stays until it expires, so later Sweeps are skipped.
+	finishSummaryMax = 16 << 10
 )
 
 // Sweep is one scheduled execution of the Runner. In M1a it does pre-flight
@@ -57,7 +60,10 @@ type Sweep struct {
 	workGH    *github.Client
 	workBoard *github.Project
 	workCfg   api.ConfigBody
-	handed    map[string]bool
+	// workBoards is the shape-2 read. Pull-request work is not per Board, so a
+	// retry-cap refusal looks up the one Board that holds the Ticket.
+	workBoards []sweepBoard
+	handed     map[string]bool
 }
 
 // Summary is what a Sweep fetched. It holds counts only: Ticket and PR text is
@@ -74,6 +80,17 @@ type Summary struct {
 	boardTruncated bool
 	OpenPRs        map[string]int `json:"open_prs"`
 	ActiveRepos    []string       `json:"active_repos"`
+	// Boards names each Board on a shape-2 body. A shape-1 summary leaves it
+	// empty, so the record stays the shape it has today (ADR 0007).
+	Boards []BoardFetch `json:"boards,omitempty"`
+}
+
+// BoardFetch is one Board's page in a multi-Board fetch record.
+type BoardFetch struct {
+	Owner     string `json:"owner"`
+	Project   int    `json:"project"`
+	Items     int    `json:"items"`
+	Truncated bool   `json:"truncated"`
 }
 
 // Result is the outcome of a Sweep.
@@ -95,6 +112,43 @@ var ErrPreflightFailed = errors.New("pre-flight failed; nothing was fetched")
 
 func (s *Sweep) say(format string, a ...any) { fmt.Fprintf(s.Out, format+"\n", a...) }
 
+// finishSummary is the body stored with the lease release. The per-Board
+// list is omitted when the whole body would be refused, so a valid config
+// can still finish. Counts stay. The Sweep log already named each Board.
+func finishSummary(res Result) map[string]any {
+	summary := map[string]any{"checks": len(res.Checks), "fatal": res.Fatal}
+	if res.Summary.PerStage != nil {
+		summary["fetched"] = res.Summary
+	}
+	if res.Work != nil {
+		summary["work"] = res.Work
+	}
+	if summaryFits(summary) {
+		return summary
+	}
+	if fetched, ok := summary["fetched"].(Summary); ok && len(fetched.Boards) > 0 {
+		summary["boards_omitted"] = len(fetched.Boards)
+		fetched.Boards = nil
+		summary["fetched"] = fetched
+	}
+	if summaryFits(summary) {
+		return summary
+	}
+	delete(summary, "work")
+	if summaryFits(summary) {
+		return summary
+	}
+	delete(summary, "fetched")
+	delete(summary, "boards_omitted")
+	summary["summary_truncated"] = true
+	return summary
+}
+
+func summaryFits(v any) bool {
+	raw, err := json.Marshal(v)
+	return err == nil && len(raw) <= finishSummaryMax
+}
+
 // Run executes the Sweep. The caller holds the local lock.
 func (s *Sweep) Run(ctx context.Context) (Result, error) {
 	var res Result
@@ -105,7 +159,7 @@ func (s *Sweep) Run(ctx context.Context) (Result, error) {
 	}
 
 	// 2. Configuration, validated; fall back to the last good one.
-	cfg, usedCache, err := s.loadConfig(ctx)
+	cfg, ver, usedCache, err := s.loadConfig(ctx)
 	if err != nil {
 		return res, err
 	}
@@ -134,20 +188,25 @@ func (s *Sweep) Run(ctx context.Context) (Result, error) {
 		// Release the lease even if the Sweep was interrupted.
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		summary := map[string]any{"checks": len(res.Checks), "fatal": res.Fatal}
-		if res.Summary.PerStage != nil {
-			summary["fetched"] = res.Summary
-		}
-		if res.Work != nil {
-			summary["work"] = res.Work
-		}
-		if err := s.Hub.FinishSweep(fctx, start.ID, finishStatus, summary); err != nil {
+		if err := s.Hub.FinishSweep(fctx, start.ID, finishStatus, finishSummary(res)); err != nil {
 			s.Log.Warn("finish sweep", "err", err)
 		}
 	}()
 
+	// The lease records the version that was active when it was taken. A publish
+	// between the first load and the lease is the body this Sweep works; one
+	// that arrives after the second load waits for the next Sweep (ADR 0007).
+	if start.ConfigVersion != ver {
+		cfg, _, usedCache, err = s.loadConfig(ctx)
+		if err != nil {
+			finishStatus = "failed"
+			return res, err
+		}
+	}
+
 	// 4. Pre-flight.
-	checks, fatal, board, activeRepos, gh := s.preflight(ctx, cfg, usedCache)
+
+	checks, fatal, boards, activeRepos, gh := s.preflight(ctx, cfg, usedCache)
 	res.Checks, res.Fatal = checks, fatal
 	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	if err := s.Hub.Preflight(pctx, start.ID, checks); err != nil {
@@ -163,7 +222,7 @@ func (s *Sweep) Run(ctx context.Context) (Result, error) {
 	}
 
 	// 5. Fetch.
-	sum, items, err := s.fetch(ctx, gh, cfg, board, activeRepos)
+	sum, err := s.fetch(ctx, gh, boards, activeRepos)
 	res.Summary = sum
 	if err != nil {
 		finishStatus = "failed"
@@ -171,14 +230,19 @@ func (s *Sweep) Run(ctx context.Context) (Result, error) {
 	}
 	s.report(ctx, start.ID, sum)
 	if s.Workers != nil && s.Workers.For != nil {
-		ws := s.work(ctx, start.ID, gh, board, cfg, items, activeRepos, sum.boardTruncated)
+		var ws WorkSummary
+		if len(boards) == 1 && !boards[0].explicit {
+			ws = s.work(ctx, start.ID, gh, &boards[0].project, cfg, boards[0].items, activeRepos, boards[0].truncated)
+		} else {
+			ws = s.workExplicit(ctx, start.ID, gh, cfg, boards, activeRepos)
+		}
 		res.Work = &ws
 		s.say("Worked on %d squad PR(s): %d review(s), %d revision(s), %d waiting, %d need a human, %d refused, %d failed, %d Architect gate(s); started %d Agent(s) on Board Tickets.",
 			ws.Looked, ws.Reviews, ws.Revisions, ws.Waiting, ws.NeedsHuman, ws.Refused, ws.Failed, ws.Gates, ws.Dispatched)
 	} else {
 		// work announces these when Agents run. A fetched Board with no
 		// Agents still has to close the failure streak.
-		s.noteNeedsHuman(ctx, start.ID, cfg, items, activeRepos)
+		s.reportNeedsHuman(ctx, start.ID, boards)
 	}
 	return res, nil
 }
@@ -228,12 +292,12 @@ func (s *Sweep) heartbeat(ctx context.Context, id string, every time.Duration, s
 
 // loadConfig fetches and validates the Hub's config. If it is invalid the last
 // good one is used and an event is reported.
-func (s *Sweep) loadConfig(ctx context.Context) (api.ConfigBody, bool, error) {
+func (s *Sweep) loadConfig(ctx context.Context) (api.ConfigBody, int, bool, error) {
 	resp, err := s.Hub.Config(ctx)
 	if err == nil {
 		if verr := resp.Body.Validate(); verr == nil {
 			s.cacheConfig(resp)
-			return resp.Body, false, nil
+			return resp.Body, resp.Version, false, nil
 		} else {
 			err = fmt.Errorf("config version %d is invalid: %w", resp.Version, verr)
 		}
@@ -241,9 +305,9 @@ func (s *Sweep) loadConfig(ctx context.Context) (api.ConfigBody, bool, error) {
 	_ = s.Hub.Event(ctx, api.EventRequest{Kind: "config.invalid", Message: oneLine(err.Error())})
 	if cached, ok := s.readCache(); ok {
 		s.say("warning: %v; using the last valid configuration (version %d)", err, cached.Version)
-		return cached.Body, true, nil
+		return cached.Body, cached.Version, true, nil
 	}
-	return api.ConfigBody{}, false, fmt.Errorf("no usable configuration: %w", err)
+	return api.ConfigBody{}, 0, false, fmt.Errorf("no usable configuration: %w", err)
 }
 
 func (s *Sweep) cacheConfig(c api.ConfigResponse) {
@@ -273,7 +337,7 @@ func (s *Sweep) readCache() (api.ConfigResponse, bool) {
 }
 
 // preflight runs every check. fatal lists those that stop the Sweep.
-func (s *Sweep) preflight(ctx context.Context, cfg api.ConfigBody, usedCache bool) (checks []api.Check, fatal []string, board *github.Project, active []string, gh *github.Client) {
+func (s *Sweep) preflight(ctx context.Context, cfg api.ConfigBody, usedCache bool) (checks []api.Check, fatal []string, boards []sweepBoard, active []string, gh *github.Client) {
 	add := func(c api.Check, isFatal bool) {
 		checks = append(checks, c)
 		if isFatal && c.Status == api.CheckFail {
@@ -340,34 +404,46 @@ func (s *Sweep) preflight(ctx context.Context, cfg api.ConfigBody, usedCache boo
 	}
 	add(api.Check{Name: "github: token scopes", Status: api.CheckOK, Detail: "repo and project"}, false)
 
-	// The Board.
-	if cfg.Board == nil {
+	// Every Board. One that cannot be read, or that lacks a mandatory column,
+	// fails the whole Sweep before fetch. A shape-1 body keeps the check names
+	// it has today; a shape-2 body names the Board (ADR 0007).
+	boards = boardsFrom(cfg)
+	if len(boards) == 0 {
 		add(api.Check{Name: "board: configured", Status: api.CheckFail, Detail: "no Board is configured; run: squad init"}, true)
 		return
 	}
-	proj, err := gh.FindProject(ctx, cfg.Board.Owner, cfg.Board.Project)
-	if err != nil {
-		add(api.Check{Name: "board: project", Status: api.CheckFail, Detail: oneLine(err.Error())}, true)
-		return
-	}
-	add(api.Check{Name: "board: project", Status: api.CheckOK, Detail: fmt.Sprintf("%s project %d", oneLine(proj.Owner), proj.Number)}, false)
-	board = &proj
-	have := map[string]bool{}
-	for _, o := range proj.Columns {
-		have[o.Name] = true
-	}
-	var missing []string
-	for _, st := range api.MandatoryStages {
-		if !have[cfg.Board.Columns[st]] {
-			missing = append(missing, st)
+	failed := false
+	for i := range boards {
+		b := &boards[i]
+		proj, err := gh.FindProject(ctx, b.ref.Owner, b.ref.Project)
+		if err != nil {
+			add(api.Check{Name: b.checkName("project"), Status: api.CheckFail, Detail: oneLine(err.Error())}, true)
+			failed = true
+			continue
 		}
+		add(api.Check{Name: b.checkName("project"), Status: api.CheckOK, Detail: fmt.Sprintf("%s project %d", oneLine(proj.Owner), proj.Number)}, false)
+		b.project = proj
+		have := map[string]bool{}
+		for _, o := range proj.Columns {
+			have[o.Name] = true
+		}
+		var missing []string
+		for _, st := range api.MandatoryStages {
+			if !have[b.ref.Columns[st]] {
+				missing = append(missing, st)
+			}
+		}
+		if len(missing) > 0 {
+			add(api.Check{Name: b.checkName("columns"), Status: api.CheckFail,
+				Detail: "no column for: " + strings.Join(missing, ", ") + "; run: squad init"}, true)
+			failed = true
+			continue
+		}
+		add(api.Check{Name: b.checkName("columns"), Status: api.CheckOK, Detail: "all mandatory Stages are mapped to columns"}, false)
 	}
-	if len(missing) > 0 {
-		add(api.Check{Name: "board: columns", Status: api.CheckFail,
-			Detail: "no column for: " + strings.Join(missing, ", ") + "; run: squad init"}, true)
+	if failed {
 		return
 	}
-	add(api.Check{Name: "board: columns", Status: api.CheckOK, Detail: "all mandatory Stages are mapped to columns"}, false)
 
 	// Repos: access and default-branch protection (ADR 0002).
 	for _, r := range cfg.Repos {
@@ -427,18 +503,40 @@ func CheckRepo(ctx context.Context, gh *github.Client, host config.Config, full 
 	}
 }
 
-// fetch reads the Board and the open pull requests. It only reads.
-func (s *Sweep) fetch(ctx context.Context, gh *github.Client, cfg api.ConfigBody, board *github.Project, active []string) (Summary, []github.Item, error) {
+// fetch reads every Board, in stored order, and the open pull requests. It only reads.
+func (s *Sweep) fetch(ctx context.Context, gh *github.Client, boards []sweepBoard, active []string) (Summary, error) {
 	sum := Summary{PerStage: map[string]int{}, OpenPRs: map[string]int{}, ActiveRepos: active}
+	for i := range boards {
+		b := &boards[i]
+		items, more, err := gh.ListItems(ctx, b.project.ID, maxItems)
+		if err != nil {
+			return sum, err
+		}
+		b.items, b.truncated = items, more
+		sum.BoardItems += len(items)
+		sum.Truncated = sum.Truncated || more
+		sum.boardTruncated = sum.boardTruncated || more
+		countBoard(&sum, b.ref.Columns, items)
+		if b.explicit {
+			sum.Boards = append(sum.Boards, BoardFetch{Owner: b.ref.Owner, Project: b.ref.Project, Items: len(items), Truncated: more})
+		}
+	}
+	for _, repo := range active {
+		prs, more, err := gh.OpenPRs(ctx, repo)
+		if err != nil {
+			return sum, fmt.Errorf("open PRs of %s: %w", repo, err)
+		}
+		sum.OpenPRs[repo] = len(prs)
+		sum.Truncated = sum.Truncated || more
+	}
+	return sum, nil
+}
+
+func countBoard(sum *Summary, columns map[string]string, items []github.Item) {
 	stageOf := map[string]string{}
-	for st, col := range cfg.Board.Columns {
+	for st, col := range columns {
 		stageOf[col] = st
 	}
-	items, more, err := gh.ListItems(ctx, board.ID, maxItems)
-	if err != nil {
-		return sum, nil, err
-	}
-	sum.BoardItems, sum.Truncated, sum.boardTruncated = len(items), more, more
 	for _, it := range items {
 		switch st, ok := stageOf[it.Status]; {
 		case it.Status == "":
@@ -449,19 +547,18 @@ func (s *Sweep) fetch(ctx context.Context, gh *github.Client, cfg api.ConfigBody
 			sum.IgnoredColumns++ // other columns are ignored (decision 23)
 		}
 	}
-	for _, repo := range active {
-		prs, more, err := gh.OpenPRs(ctx, repo)
-		if err != nil {
-			return sum, items, fmt.Errorf("open PRs of %s: %w", repo, err)
-		}
-		sum.OpenPRs[repo] = len(prs)
-		sum.Truncated = sum.Truncated || more
-	}
-	return sum, items, nil
 }
 
 func (s *Sweep) report(ctx context.Context, sweepID string, sum Summary) {
 	s.say("Fetched %d Board item(s)%s:", sum.BoardItems, map[bool]string{true: " (truncated)", false: ""}[sum.Truncated])
+	for _, b := range sum.Boards {
+		extra := ""
+		if b.Truncated {
+			extra = " (truncated)"
+		}
+		s.say("  %s/%d: %d item(s)%s", b.Owner, b.Project, b.Items, extra)
+	}
+
 	stages := append(append([]string{}, api.MandatoryStages...), api.OptionalStages...)
 	for _, st := range stages {
 		if n := sum.PerStage[st]; n > 0 {

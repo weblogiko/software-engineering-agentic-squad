@@ -420,3 +420,28 @@ func TestInitScheduleFailureIsReportedAndRetryable(t *testing.T) {
 		t.Fatalf("retry output:\n%s", w.out)
 	}
 }
+
+func TestConfigStillCurrentRefusesANewerVersion(t *testing.T) {
+	s, err := hub.Open(filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	active, err := s.ActiveConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &initState{store: s, active: active}
+	if err := configStillCurrent(st); err != nil {
+		t.Fatal(err)
+	}
+	next := active.Body
+	next.Concurrency = 2
+	if _, err := s.AddConfigVersion(next, "operator", ""); err != nil {
+		t.Fatal(err)
+	}
+	err = configStillCurrent(st)
+	if err == nil || err.Error() != "the config changed; run squad init again" {
+		t.Fatalf("%v", err)
+	}
+}

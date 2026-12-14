@@ -371,7 +371,11 @@ func (s *Sweep) work(ctx context.Context, sweepID string, gh *github.Client, boa
 	// The Board as read at the start of the Sweep stands until a Run starts.
 	// boardTruncated is the Board page only, not the open-PR page: a parent
 	// is handed back only when every child card was in that read.
-	s.snap, s.freshReads = boardSnapshot{items: items, ok: true, truncated: boardTruncated}, 0
+	id := ""
+	if board != nil {
+		id = board.ID
+	}
+	s.snap, s.freshReads = boardSnapshot{boardID: id, items: items, ok: true, truncated: boardTruncated}, 0
 	s.workGH, s.workBoard, s.workCfg, s.handed = gh, board, cfg, map[string]bool{}
 	defer func() {
 		s.workGH, s.workBoard, s.handed = nil, nil, nil
@@ -399,12 +403,36 @@ func (s *Sweep) work(ctx context.Context, sweepID string, gh *github.Client, boa
 // so is a repo that is not active. The returned set is only the open issues:
 // that is what stops work on an open pull request. A closed issue does not.
 func (s *Sweep) noteNeedsHuman(ctx context.Context, sweepID string, cfg api.ConfigBody, items []github.Item, _ []string) map[string]bool {
-	needsHuman := map[string]bool{}
 	columns := map[string]string{}
 	if cfg.Board != nil {
 		columns = cfg.Board.Columns
 	}
-	for _, c := range needsHumanRefs(items, columns) {
+	return s.reportNeedsHuman(ctx, sweepID, []sweepBoard{{ref: api.BoardRef{Columns: columns}, items: items}})
+}
+
+func (s *Sweep) reportNeedsHuman(ctx context.Context, sweepID string, boards []sweepBoard) map[string]bool {
+	needsHuman := map[string]bool{}
+	type card struct {
+		ref  string
+		open bool
+	}
+	var list []card
+	seen := map[string]int{}
+	for _, b := range boards {
+		for _, c := range needsHumanRefs(b.items, b.ref.Columns) {
+			key := strings.ToLower(c.ref)
+			if i, ok := seen[key]; ok {
+				if c.open {
+					list[i].open = true
+				}
+				continue
+			}
+			seen[key] = len(list)
+			list = append(list, card{ref: c.ref, open: c.open})
+		}
+	}
+	for _, c := range list {
+
 		// An open card counts as Needs Human for this Sweep either way:
 		// Agents leave it alone. The failure streak closes only when the Hub
 		// accepts the report. The fetch summary's "Needs Human N" line is

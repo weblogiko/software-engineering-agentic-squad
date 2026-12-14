@@ -124,21 +124,29 @@ const freshReadsPerRun = 4
 // can move cards, so Runs invalidate it (withRun), and Tickets skipped for
 // other reasons share one read.
 func (s *Sweep) boardNow(ctx context.Context, gh *github.Client, board *github.Project) ([]github.Item, error) {
-	if s.snap.ok {
+	// An empty boardID is a snapshot a test built for this one Board. A set id
+	// belongs to that Project, so a Sweep that reads several Boards does not
+	// reuse the previous Project's cards.
+	if s.snap.ok && (s.snap.boardID == "" || board == nil || s.snap.boardID == board.ID) {
 		return s.snap.items, nil
 	}
 	items, more, err := gh.ListItems(ctx, board.ID, maxItems)
 	if err != nil {
 		return nil, err
 	}
-	s.snap = boardSnapshot{items: items, ok: true, truncated: more}
+	id := ""
+	if board != nil {
+		id = board.ID
+	}
+	s.snap = boardSnapshot{boardID: id, items: items, ok: true, truncated: more}
 	return items, nil
 }
 
-// boardSnapshot is the last read of the Board and whether it is still valid.
+// boardSnapshot is the last read of one Board and whether it is still valid.
 type boardSnapshot struct {
-	items []github.Item
-	ok    bool
+	boardID string
+	items   []github.Item
+	ok      bool
 	// truncated is true when this read stopped at the page bound. A parent is
 	// not handed back from a partial Board: a missing child would look finished.
 	truncated bool

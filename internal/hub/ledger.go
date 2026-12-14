@@ -23,6 +23,10 @@ var (
 	ErrRunAbandoned    = errors.New("the Run lease expired and the Run was marked abandoned")
 	ErrRunConflict     = errors.New("the Run already finished with a different status")
 	ErrRunNotRunning   = errors.New("the Run is not running")
+	// ErrConfigChanged means the active config is no longer the version the
+	// caller read. squad init writes nothing and the operator runs it again,
+	// so two updates that read the same body cannot erase each other's Board.
+	ErrConfigChanged = errors.New("the config changed")
 )
 
 // Refusal is returned by StartRun when the Hub decides a Run may not start.
@@ -68,7 +72,42 @@ func (s *Store) AddConfigVersion(body api.ConfigBody, author, note string) (int,
 	return version, err
 }
 
+// AddConfigVersionFrom appends a version only when readVersion is still the
+// active one. Otherwise it writes nothing and returns ErrConfigChanged.
+func (s *Store) AddConfigVersionFrom(body api.ConfigBody, author, note string, readVersion int) (int, error) {
+	if err := body.Validate(); err != nil {
+		return 0, err
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return 0, err
+	}
+	var version int
+	err = s.inTx(func(tx *sql.Tx) error {
+		var active int
+		switch err := tx.QueryRow(`SELECT version FROM config_versions WHERE active = 1`).Scan(&active); {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrConfigChanged
+		case err != nil:
+			return err
+		case active != readVersion:
+			return ErrConfigChanged
+		}
+		if err := tx.QueryRow(`SELECT COALESCE(max(version), 0) + 1 FROM config_versions`).Scan(&version); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE config_versions SET active = 0 WHERE active = 1`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO config_versions(version, body, author, note, created_at, active) VALUES (?, ?, ?, ?, ?, 1)`,
+			version, string(raw), author, note, s.now().Unix())
+		return err
+	})
+	return version, err
+}
+
 // ActiveConfig returns the active configuration, seeding the inert default
+
 // as version 1 if the Hub has none yet.
 func (s *Store) ActiveConfig() (api.ConfigResponse, error) {
 	cfg, err := s.queryActiveConfig()

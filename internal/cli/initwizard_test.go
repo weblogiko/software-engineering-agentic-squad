@@ -265,6 +265,48 @@ func TestWizardRerunKeepsEverythingAndChangesNothing(t *testing.T) {
 	}
 }
 
+func TestWizardAddsASecondBoardWithoutCopyingRepos(t *testing.T) {
+	w := newInitWorld(t)
+	w.asTerminal(initToken)
+	if code := w.init(happy); code != 0 {
+		t.Fatalf("first: %d\n%s\n%s", code, w.out, w.errb)
+	}
+	w.gh.AddRepo("acme/web", githubtest.Protection{Mode: "classic", Conversation: true})
+	w.gh.AddProject("acme", 2)
+	w.asTerminal()
+	// keep platform, keep token, name the new Project, keep the first and add,
+	// attach only acme/web, keep agents, keep interval, confirm.
+	in := answers("", "y", "acme/2", "y", "acme/web", "javascript", "", "", "", "y")
+	if code := w.init(in); code != 0 {
+		t.Fatalf("add: %d\n%s\n%s", code, w.out, w.errb)
+	}
+	out := w.out.String()
+	for _, want := range []string{
+		"Boards already set up: acme/1.",
+		"Keep acme/1 and add this Project as another Board?",
+		"acme/1: acme/api (unchanged)",
+		"Project board: acme/1 (unchanged): acme/api",
+		"Project board: acme/2: acme/web",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Currently on this Board") {
+		t.Fatal("a Board just added must not suggest another Board's repos")
+	}
+	c := w.hubConfig()
+	if c.Body.Board != nil || len(c.Body.Boards) != 2 {
+		t.Fatalf("%+v", c.Body)
+	}
+	if len(c.Body.Boards[0].Repos) != 1 || c.Body.Boards[0].Repos[0] != "acme/api" || len(c.Body.Boards[1].Repos) != 1 || c.Body.Boards[1].Repos[0] != "acme/web" {
+		t.Fatalf("attachments %+v", c.Body.Boards)
+	}
+	if len(c.Body.Repos) != 2 || c.Body.Repos[0].Stack != "go" || c.Body.Repos[1].FullName != "acme/web" || c.Body.Repos[1].Stack != "javascript" {
+		t.Fatalf("squad repos %+v", c.Body.Repos)
+	}
+}
+
 func TestWizardReplacesAStoredTokenThatStoppedWorking(t *testing.T) {
 	w := newInitWorld(t)
 	w.asTerminal(initToken)
