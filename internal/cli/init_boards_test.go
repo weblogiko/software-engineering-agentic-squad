@@ -189,6 +189,8 @@ func TestInitShape2RejectsWholeConfigFlags(t *testing.T) {
 	}{
 		{[]string{"--non-interactive", "--board", "acme/1"}, "the config stores boards; pass --update-board owner/number"},
 		{[]string{"--non-interactive", "--repos", "acme/api:go"}, "--repos replaces one Board's repos; pass --update-board owner/number"},
+		{[]string{"--non-interactive", "--update-board=", "--agents", "implementation-go"}, "--update-board requires owner/number"},
+		{[]string{"--non-interactive", "--update-board=  ", "--agents", "implementation-go"}, "--update-board requires owner/number"},
 	}
 	for _, tc := range cases {
 		code := w.init("", tc.args...)

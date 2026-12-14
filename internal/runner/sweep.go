@@ -24,6 +24,9 @@ import (
 // Fetch limits keep one Sweep bounded however large a Board or repo is.
 const (
 	maxItems = 1000
+	// finishSummaryMax matches Store.FinishSweep. A larger body is refused
+	// and the lease stays until it expires, so later Sweeps are skipped.
+	finishSummaryMax = 16 << 10
 )
 
 // Sweep is one scheduled execution of the Runner. In M1a it does pre-flight
@@ -57,7 +60,10 @@ type Sweep struct {
 	workGH    *github.Client
 	workBoard *github.Project
 	workCfg   api.ConfigBody
-	handed    map[string]bool
+	// workBoards is the shape-2 read. Pull-request work is not per Board, so a
+	// retry-cap refusal looks up the one Board that holds the Ticket.
+	workBoards []sweepBoard
+	handed     map[string]bool
 }
 
 // Summary is what a Sweep fetched. It holds counts only: Ticket and PR text is
@@ -106,6 +112,43 @@ var ErrPreflightFailed = errors.New("pre-flight failed; nothing was fetched")
 
 func (s *Sweep) say(format string, a ...any) { fmt.Fprintf(s.Out, format+"\n", a...) }
 
+// finishSummary is the body stored with the lease release. The per-Board
+// list is omitted when the whole body would be refused, so a valid config
+// can still finish. Counts stay. The Sweep log already named each Board.
+func finishSummary(res Result) map[string]any {
+	summary := map[string]any{"checks": len(res.Checks), "fatal": res.Fatal}
+	if res.Summary.PerStage != nil {
+		summary["fetched"] = res.Summary
+	}
+	if res.Work != nil {
+		summary["work"] = res.Work
+	}
+	if summaryFits(summary) {
+		return summary
+	}
+	if fetched, ok := summary["fetched"].(Summary); ok && len(fetched.Boards) > 0 {
+		summary["boards_omitted"] = len(fetched.Boards)
+		fetched.Boards = nil
+		summary["fetched"] = fetched
+	}
+	if summaryFits(summary) {
+		return summary
+	}
+	delete(summary, "work")
+	if summaryFits(summary) {
+		return summary
+	}
+	delete(summary, "fetched")
+	delete(summary, "boards_omitted")
+	summary["summary_truncated"] = true
+	return summary
+}
+
+func summaryFits(v any) bool {
+	raw, err := json.Marshal(v)
+	return err == nil && len(raw) <= finishSummaryMax
+}
+
 // Run executes the Sweep. The caller holds the local lock.
 func (s *Sweep) Run(ctx context.Context) (Result, error) {
 	var res Result
@@ -145,14 +188,7 @@ func (s *Sweep) Run(ctx context.Context) (Result, error) {
 		// Release the lease even if the Sweep was interrupted.
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		summary := map[string]any{"checks": len(res.Checks), "fatal": res.Fatal}
-		if res.Summary.PerStage != nil {
-			summary["fetched"] = res.Summary
-		}
-		if res.Work != nil {
-			summary["work"] = res.Work
-		}
-		if err := s.Hub.FinishSweep(fctx, start.ID, finishStatus, summary); err != nil {
+		if err := s.Hub.FinishSweep(fctx, start.ID, finishStatus, finishSummary(res)); err != nil {
 			s.Log.Warn("finish sweep", "err", err)
 		}
 	}()

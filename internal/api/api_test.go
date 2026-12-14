@@ -239,6 +239,16 @@ func TestLegacyBoardReposAreRejected(t *testing.T) {
 	if err := c2.Validate(); err == nil || !strings.Contains(err.Error(), "board must not list repos") {
 		t.Fatalf("round trip: %v", err)
 	}
+	// encoding/json matches object keys without regard to case. A capitalised
+	// key is the same legacy list and must not be accepted as shape 1.
+	mixed := strings.Replace(raw, `"repos": ["acme/api"]`, `"Repos": ["acme/api"]`, 1)
+	var c3 ConfigBody
+	if err := json.Unmarshal([]byte(mixed), &c3); err != nil {
+		t.Fatal(err)
+	}
+	if err := c3.Validate(); err == nil || !strings.Contains(err.Error(), "board must not list repos") {
+		t.Fatalf("mixed case: %v", err)
+	}
 	// A shape 1 body without that list still validates, and its JSON has no repos on board.
 	ok := DefaultConfig()
 	ok.Board = &BoardRef{Kind: BoardKindGitHubProjects, Owner: "acme", Project: 1, Columns: cols}

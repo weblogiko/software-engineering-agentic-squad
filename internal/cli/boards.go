@@ -30,6 +30,9 @@ func planFromFlags(base api.ConfigBody, f initFlags) (api.ConfigBody, boardPlan,
 		body.EnabledAgents = splitList(f.agents)
 	}
 	update := strings.TrimSpace(f.updateBoard.value)
+	if f.updateBoard.sets > 0 && update == "" {
+		return body, boardPlan{}, flagUseError{"--update-board requires owner/number"}
+	}
 	board := strings.TrimSpace(f.board)
 	explicit := base.Board == nil && len(base.Boards) > 0
 

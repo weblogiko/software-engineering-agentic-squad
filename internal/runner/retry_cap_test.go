@@ -14,6 +14,7 @@ import (
 
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/api"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/dispatch"
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/github"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/github/githubtest"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/secrets"
 )
@@ -245,6 +246,64 @@ func TestWithRunBusyDoesNotMoveTheCard(t *testing.T) {
 	})
 	if status != "" || stop || r.status(1) != "Todo" || len(r.repo.Issues[0].Comments) != 0 {
 		t.Fatalf("status %q stop %v column %q comments %d", status, stop, r.status(1), len(r.repo.Issues[0].Comments))
+	}
+}
+
+func TestRetryCapOnShape2MovesTheOneBoardThatHoldsTheTicket(t *testing.T) {
+	r := newPMRig(t, `{"decision":"refine","summary":"- x"}`)
+	s, events := retryCapSweep(t, r)
+	s.workBoard = nil
+	s.workCfg = api.ConfigBody{}
+	s.workBoards = []sweepBoard{{
+		ref:   api.BoardRef{Owner: "acme", Project: 1, Columns: r.job.Columns},
+		repos: []string{"acme/api"}, explicit: true, project: r.proj,
+		items: []github.Item{{Type: "ISSUE", Repo: "acme/api", Number: 1, State: "OPEN"}},
+	}}
+	s.handoffRetryCap(context.Background(), "sw", "acme/api#1", "reviewer", "3 failed attempts in a row")
+	if r.status(1) != "Needs Human" || len(r.repo.Issues[0].Comments) != 1 {
+		t.Fatalf("status %q comments %d", r.status(1), len(r.repo.Issues[0].Comments))
+	}
+	if len(*events) != 1 || (*events)[0].Kind != EventTicketNeedsHuman {
+		t.Fatalf("events %+v", *events)
+	}
+}
+
+func TestRetryCapOnShape2LeavesATicketOnTwoBoards(t *testing.T) {
+	r := newPMRig(t, `{"decision":"refine","summary":"- x"}`)
+	s, events := retryCapSweep(t, r)
+	s.workBoard = nil
+	s.workCfg = api.ConfigBody{}
+	card := []github.Item{{Type: "ISSUE", Repo: "acme/api", Number: 1, State: "OPEN"}}
+	one := sweepBoard{
+		ref:   api.BoardRef{Owner: "acme", Project: 1, Columns: r.job.Columns},
+		repos: []string{"acme/api"}, explicit: true, project: r.proj, items: card,
+	}
+	other := one
+	other.ref.Project = 2
+	s.workBoards = []sweepBoard{one, other}
+	var out bytes.Buffer
+	s.Out = &out
+	s.handoffRetryCap(context.Background(), "sw", "acme/api#1", "reviewer", "3 failed attempts in a row")
+	if r.status(1) == "Needs Human" || len(*events) != 0 || !strings.Contains(out.String(), "cannot move the card") {
+		t.Fatalf("status %q events %d\n%s", r.status(1), len(*events), out.String())
+	}
+}
+
+func TestRetryCapOnShape2LeavesABoardThatDoesNotAttachTheRepo(t *testing.T) {
+	r := newPMRig(t, `{"decision":"refine","summary":"- x"}`)
+	s, events := retryCapSweep(t, r)
+	s.workBoard = nil
+	s.workCfg = api.ConfigBody{}
+	s.workBoards = []sweepBoard{{
+		ref:   api.BoardRef{Owner: "acme", Project: 1, Columns: r.job.Columns},
+		repos: []string{"acme/web"}, explicit: true, project: r.proj,
+		items: []github.Item{{Type: "ISSUE", Repo: "acme/api", Number: 1, State: "OPEN"}},
+	}}
+	var out bytes.Buffer
+	s.Out = &out
+	s.handoffRetryCap(context.Background(), "sw", "acme/api#1", "reviewer", "3 failed attempts in a row")
+	if r.status(1) == "Needs Human" || len(*events) != 0 || !strings.Contains(out.String(), "cannot move the card") {
+		t.Fatalf("status %q events %d\n%s", r.status(1), len(*events), out.String())
 	}
 }
 

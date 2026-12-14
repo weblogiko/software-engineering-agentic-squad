@@ -21,6 +21,11 @@ func (s *Sweep) handoffRetryCap(ctx context.Context, sweepID, ticket, agent, det
 		return
 	}
 	gh, board, cfg := s.workGH, s.workBoard, s.workCfg
+	if board == nil || cfg.Board == nil {
+		if b, view, ok := s.boardForRetryCap(ticket); ok {
+			board, cfg = b, view
+		}
+	}
 	if gh == nil || board == nil || cfg.Board == nil {
 		s.say("  [warn] %s: retry cap reached, but this Sweep cannot move the card", ticket)
 		return

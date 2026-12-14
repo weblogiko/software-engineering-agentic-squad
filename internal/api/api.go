@@ -290,8 +290,12 @@ func boardObjectHasRepos(raw []byte) bool {
 	if json.Unmarshal(peek.Board, &obj) != nil {
 		return false
 	}
-	_, ok := obj["repos"]
-	return ok
+	for k := range obj {
+		if strings.EqualFold(k, "repos") {
+			return true
+		}
+	}
+	return false
 }
 
 // AgentEnabled reports whether the named Agent may run.

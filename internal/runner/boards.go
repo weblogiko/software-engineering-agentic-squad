@@ -66,10 +66,12 @@ func (b sweepBoard) attached(active []string) []string {
 func (s *Sweep) workExplicit(ctx context.Context, sweepID string, gh *github.Client, cfg api.ConfigBody, boards []sweepBoard, active []string) WorkSummary {
 	s.freshReads = 0
 	s.workGH = gh
+	s.workBoards = boards
 	s.handed = map[string]bool{}
 	defer func() {
 		s.workGH, s.workBoard, s.handed = nil, nil, nil
 		s.workCfg = api.ConfigBody{}
+		s.workBoards = nil
 		s.snap = boardSnapshot{}
 	}()
 	needsHuman := s.reportNeedsHuman(ctx, sweepID, boards)
@@ -169,6 +171,54 @@ func overlappedTickets(boards []sweepBoard) (drop map[string]bool, warnings []st
 		}
 	}
 	return drop, warnings
+}
+
+// boardForRetryCap is the one Board a retry-cap handoff may move. Pull-request
+// work runs once, before any Board is current. A Ticket on two Boards is left
+// where it is, and a Board that does not attach the repo is not a place to put
+// the card in Needs Human (ADR 0007).
+func (s *Sweep) boardForRetryCap(ticket string) (*github.Project, api.ConfigBody, bool) {
+	repo, _, err := splitTicketKey(ticket)
+	if err != nil {
+		return nil, api.ConfigBody{}, false
+	}
+	var found *sweepBoard
+	for i := range s.workBoards {
+		b := &s.workBoards[i]
+		if !boardHasIssue(b.items, ticket) {
+			continue
+		}
+		if found != nil {
+			return nil, api.ConfigBody{}, false
+		}
+		found = b
+	}
+	if found == nil || !found.attaches(repo) {
+		return nil, api.ConfigBody{}, false
+	}
+	ref := found.ref
+	return &found.project, api.ConfigBody{Board: &ref}, true
+}
+
+func (b sweepBoard) attaches(repo string) bool {
+	if b.allRepos {
+		return true
+	}
+	for _, n := range b.repos {
+		if strings.EqualFold(n, repo) {
+			return true
+		}
+	}
+	return false
+}
+
+func boardHasIssue(items []github.Item, ticket string) bool {
+	for _, it := range items {
+		if strings.EqualFold(it.Type, "ISSUE") && it.Repo != "" && it.Number > 0 && strings.EqualFold(ticketRef(it), ticket) {
+			return true
+		}
+	}
+	return false
 }
 
 func dropTickets(items []github.Item, drop map[string]bool) []github.Item {

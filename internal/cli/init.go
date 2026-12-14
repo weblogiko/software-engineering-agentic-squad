@@ -512,9 +512,25 @@ func plausibleToken(raw string) bool {
 
 // ---- applying ----
 
+// configStillCurrent refuses to apply when the active version is no longer the
+// one this run read. The token and the Board have not been changed yet.
+func configStillCurrent(st *initState) error {
+	cur, err := st.store.ActiveConfig()
+	if err != nil {
+		return err
+	}
+	if cur.Version != st.active.Version {
+		return errors.New("the config changed; run squad init again")
+	}
+	return nil
+}
+
 // applyInit makes every change that is still missing, then installs the
 // schedule last.
 func applyInit(ctx context.Context, e *Env, u *initUI, st *initState) error {
+	if err := configStillCurrent(st); err != nil {
+		return err
+	}
 	p := st.p
 	u.say("Setting up:")
 	if st.tokenIsNew {
