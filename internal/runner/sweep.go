@@ -46,6 +46,8 @@ type Sweep struct {
 	// Workers, when set, lets the Sweep review and revise open squad PRs.
 	// Nil keeps the Sweep read-only.
 	Workers *Workers
+	// StartedBy is manual or scheduled. Empty is stored as unknown.
+	StartedBy string
 
 	viewer string // the Runner's GitHub login, read on first use (selfLogin)
 	// snap is the Board as last read this Sweep; a started Run invalidates it
@@ -165,7 +167,7 @@ func (s *Sweep) Run(ctx context.Context) (Result, error) {
 	}
 
 	// 3. The Sweep lease.
-	start, err := s.Hub.StartSweep(ctx)
+	start, err := s.Hub.StartSweep(ctx, s.StartedBy)
 	switch {
 	case IsHubCode(err, api.ErrSweepActive):
 		res.Skipped = "another Sweep holds the lease on the Hub"

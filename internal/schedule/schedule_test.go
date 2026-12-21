@@ -65,7 +65,7 @@ func TestLaunchdInstallIsIdempotentAndReplacesOnChange(t *testing.T) {
 		t.Fatalf("%+v %v", res, err)
 	}
 	b, _ := os.ReadFile(res.Path)
-	for _, want := range []string{"<integer>1800</integer>", "<string>sweep</string>", "SQUAD_HOME", s.Exe} {
+	for _, want := range []string{"<integer>1800</integer>", "<string>sweep</string>", "SQUAD_HOME", "SQUAD_SWEEP_TRIGGER", s.Exe} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("plist lacks %q:\n%s", want, b)
 		}
@@ -143,7 +143,7 @@ func TestCronFallbackKeepsTheUsersOwnLinesAndNeverDuplicates(t *testing.T) {
 			written = c.stdin
 		}
 	}
-	if !strings.Contains(written, "0 1 * * * /usr/bin/backup") || !strings.Contains(written, "*/30 * * * * SQUAD_HOME='/Users/u/.squad' '/opt/squad/bin/squad' sweep") {
+	if !strings.Contains(written, "0 1 * * * /usr/bin/backup") || !strings.Contains(written, "*/30 * * * * SQUAD_HOME='/Users/u/.squad' SQUAD_SWEEP_TRIGGER=scheduled '/opt/squad/bin/squad' sweep") {
 		t.Fatalf("crontab:\n%s", written)
 	}
 	// Run again against the result: unchanged.
@@ -324,5 +324,72 @@ func TestUninstallCronRemovesEmptyCrontabAndIgnoresMissing(t *testing.T) {
 	}{"crontab -l": {out: "permission denied", err: errors.New("exit 1")}}}
 	if _, err := Uninstall(context.Background(), "freebsd", t.TempDir(), 1, f.run); err == nil || wrote(f) {
 		t.Fatalf("want error, no write: %v %v", err, f.calls)
+	}
+}
+
+func TestInspectLaunchdReportsLoadedIntervalAndMarker(t *testing.T) {
+	s := spec(t, "darwin")
+	if _, err := Install(context.Background(), s, (&fakeCmd{reply: map[string]struct {
+		out string
+		err error
+	}{"launchctl print gui/501/" + Label: {err: errors.New("not loaded")}}}).run); err != nil {
+		t.Fatal(err)
+	}
+	job, err := Inspect(context.Background(), "darwin", s.Home, s.UID, (&fakeCmd{}).run)
+	if err != nil || !job.Installed || !job.Loaded || job.IntervalMinutes != 30 || !job.HasTriggerMarker || job.Method != "launchd" {
+		t.Fatalf("%+v %v", job, err)
+	}
+	job, err = Inspect(context.Background(), "darwin", s.Home, s.UID, (&fakeCmd{reply: map[string]struct {
+		out string
+		err error
+	}{"launchctl print gui/501/" + Label: {err: errors.New("not loaded")}}}).run)
+	if err != nil || !job.Installed || job.Loaded {
+		t.Fatalf("unloaded: %+v %v", job, err)
+	}
+}
+
+func TestInspectMissingJob(t *testing.T) {
+	job, err := Inspect(context.Background(), "darwin", t.TempDir(), 501, (&fakeCmd{}).run)
+	if err != nil || job.Installed || job.Method != "launchd" {
+		t.Fatalf("%+v %v", job, err)
+	}
+}
+
+func TestInspectLinuxFallsBackToCronWhenTheTimerIsMissing(t *testing.T) {
+	s := spec(t, "linux")
+	line, err := CronLine(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeCmd{reply: map[string]struct {
+		out string
+		err error
+	}{
+		"systemctl --user --version": {},
+		"crontab -l":                 {out: mergeCron("", line)},
+	}}
+	job, err := Inspect(context.Background(), "linux", s.Home, s.UID, f.run)
+	if err != nil || !job.Installed || job.Method != "cron" || job.IntervalMinutes != 30 || !job.HasTriggerMarker {
+		t.Fatalf("%+v %v", job, err)
+	}
+}
+
+func TestInspectSystemdRequiresTheServiceFile(t *testing.T) {
+	s := spec(t, "linux")
+	dir := filepath.Join(s.Home, ".config", "systemd", "user")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, timer := SystemdUnits(s)
+	if err := os.WriteFile(filepath.Join(dir, systemdUnit+".timer"), []byte(timer), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeCmd{reply: map[string]struct {
+		out string
+		err error
+	}{"systemctl --user --version": {}}}
+	job, err := Inspect(context.Background(), "linux", s.Home, s.UID, f.run)
+	if err != nil || !job.Installed || job.Loaded || job.Detail != "the systemd service file is missing" {
+		t.Fatalf("%+v %v", job, err)
 	}
 }

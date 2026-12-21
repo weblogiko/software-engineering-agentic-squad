@@ -206,6 +206,13 @@ func TestSweepHappyPathPreflightAndFetchOnly(t *testing.T) {
 	if st := w.lastSweepStatus(); st != "finished" {
 		t.Fatalf("sweep status %q", st)
 	}
+	if got := w.rows(`SELECT started_by FROM sweeps ORDER BY started_at DESC, rowid DESC LIMIT 1`); len(got) != 1 || got[0] != "manual" {
+		t.Fatalf("started_by %v", got)
+	}
+	att, err := runner.ReadLastAttempt(w.paths.LastSweepFile)
+	if err != nil || att == nil || att.Trigger != "manual" || att.Outcome != "finished" {
+		t.Fatalf("last attempt %+v %v", att, err)
+	}
 	if got := w.rows(`SELECT full_name, status FROM repos`); len(got) != 1 || got[0] != "acme/api|active" {
 		t.Fatalf("repos: %v", got)
 	}
@@ -274,7 +281,7 @@ func TestOverlappingSweepExitsOnTheLocalLockWithoutAnyNetworkCall(t *testing.T) 
 
 func TestSweepSkipsWhenTheHubLeaseIsHeldOrPaused(t *testing.T) {
 	w := newWorld(t)
-	if _, err := w.store.StartSweep(); err != nil { // another Runner holds the lease
+	if _, err := w.store.StartSweep(""); err != nil { // another Runner holds the lease
 		t.Fatal(err)
 	}
 	if code := w.sweep(); code != 0 || !strings.Contains(w.out.String(), "skipped: another Sweep holds the lease") {

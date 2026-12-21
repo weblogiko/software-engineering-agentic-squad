@@ -1,5 +1,5 @@
 // Package cli dispatches the subcommands of the single `squad` binary
-// (ADR 0005): init, sweep, hub, user, config, uninstall and version.
+// (ADR 0005): init, sweep, status, hub, user, config, uninstall and version.
 package cli
 
 import (
@@ -79,6 +79,7 @@ func commands() map[string]command {
 	return map[string]command{
 		"init":      {summary: "set up this machine (idempotent)", usage: "squad init [flags]", run: runInit},
 		"sweep":     {summary: "run one Sweep: pre-flight, fetch, review and revise squad PRs", usage: "squad sweep", run: runSweep},
+		"status":    {summary: "show the last Sweep, the schedule, and Needs Human", usage: "squad status", run: runStatus},
 		"hub":       {summary: "run the Hub (UI and Runner API)", usage: "squad hub serve", run: runHub},
 		"user":      {summary: "manage Hub users (add, passwd, remove, list)", usage: "squad user add|passwd|remove|list <name>", run: runUser},
 		"config":    {summary: "show or switch the AI platform on this machine", usage: "squad config platform [claude|grok] [--path absolute-path]", run: runConfig},

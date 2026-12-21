@@ -7,7 +7,7 @@ Served on the Hub's `127.0.0.1`-only listener, authenticated with the Runner-to-
 | Call | When | Hub behaviour |
 |------|------|---------------|
 | `GET /config` | Start of each Sweep | Returns current config with a version number. The Runner validates it and, if invalid, keeps the previous config and reports an error event. |
-| `POST /sweeps` | After pre-flight | Records the Sweep and grants the Sweep lease, or refuses with `409 sweep-active`. |
+| `POST /sweeps` | After pre-flight | Records the Sweep and grants the Sweep lease, or refuses with `409 sweep-active`. Optional body `{"started_by":"manual"}` or `"scheduled"`; an empty body stores `unknown`. |
 | `POST /sweeps/{id}/preflight` | During pre-flight | Records each check (platform login, token scopes, sandbox strength, repo status) for the config page. |
 | `POST /runs` | Per planned Run | Checks the budget guard, retry cap and that no other Run holds the Ticket, then grants a Run lease or refuses with a reason. |
 | `POST /runs/{id}/heartbeat` | About every 30 to 60 s | Renews the lease. A missed heartbeat past the timeout marks the Run abandoned. |
@@ -40,3 +40,4 @@ Details fixed while building the first version. The wire types live in `internal
 - **Pre-flight storage.** Checks are stored as `events` with kind `preflight` (no extra table). A check naming a repo sets its status: `ok` makes it `active`, `fail` blocks it, `warn` leaves it `pending`.
 - **Finish.** Idempotent for the same status. A Run the Hub already marked abandoned keeps that status, but its usage is still recorded and the call answers `409 run-abandoned`.
 - **Config.** The first call seeds an inert version 1 (no Agent enabled). Editing is M2; the Hub stores versions append-only and one is active.
+- **Sweep start source.** `POST /sweeps` stores `started_by` on the Sweep row: `manual`, `scheduled`, or `unknown`. The scheduled OS job sets `SQUAD_SWEEP_TRIGGER=scheduled`; a person running `squad sweep` is `manual`. Rows stored before that column existed stay `unknown`.

@@ -123,6 +123,7 @@ func LaunchdPlist(s Spec) string {
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>SQUAD_HOME</key><string>%s</string>
+		<key>SQUAD_SWEEP_TRIGGER</key><string>scheduled</string>
 	</dict>
 	<key>StartInterval</key><integer>%d</integer>
 	<key>RunAtLoad</key><false/>
@@ -171,6 +172,7 @@ Description=Squad Sweep
 [Service]
 Type=oneshot
 Environment=SQUAD_HOME=%s
+Environment=SQUAD_SWEEP_TRIGGER=scheduled
 ExecStart=%s sweep
 `, q(s.SquadHome), q(s.Exe))
 	timer = fmt.Sprintf(`[Unit]
@@ -234,7 +236,7 @@ func CronLine(s Spec) (string, error) {
 	default:
 		return "", fmt.Errorf("cron cannot express every %d minutes; use a value below 60 or a whole number of hours", n)
 	}
-	return fmt.Sprintf("%s SQUAD_HOME=%s %s sweep >> %s 2>&1", when, shQuote(s.SquadHome), shQuote(s.Exe),
+	return fmt.Sprintf("%s SQUAD_HOME=%s SQUAD_SWEEP_TRIGGER=scheduled %s sweep >> %s 2>&1", when, shQuote(s.SquadHome), shQuote(s.Exe),
 		shQuote(filepath.Join(s.LogsDir, "sweep.log"))), nil
 }
 

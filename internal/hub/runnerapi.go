@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/api"
@@ -28,6 +29,29 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
+		writeErr(w, http.StatusBadRequest, api.ErrBadRequest, "", "invalid JSON body: "+err.Error())
+		return false
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, api.ErrBadRequest, "", "unexpected data after the JSON body")
+		return false
+	}
+	return true
+}
+
+// decodeSweepStart accepts an absent body, {}, or a SweepStartRequest.
+func decodeSweepStart(w http.ResponseWriter, r *http.Request, req *api.SweepStartRequest) bool {
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, api.ErrBadRequest, "", "unreadable body")
+		return false
+	}
+	if len(b) == 0 || string(b) == "{}" {
+		return true
+	}
+	dec := json.NewDecoder(strings.NewReader(string(b)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(req); err != nil {
 		writeErr(w, http.StatusBadRequest, api.ErrBadRequest, "", "invalid JSON body: "+err.Error())
 		return false
 	}
@@ -91,10 +115,15 @@ func (s *Server) registerRunnerRoutes(mux *http.ServeMux) {
 	})
 
 	mux.HandleFunc("POST /sweeps", func(w http.ResponseWriter, r *http.Request) {
-		if !emptyBody(w, r) {
+		var req api.SweepStartRequest
+		if !decodeSweepStart(w, r, &req) {
 			return
 		}
-		resp, err := s.Store.StartSweep()
+		if err := req.Validate(); err != nil {
+			badRequest(w, err)
+			return
+		}
+		resp, err := s.Store.StartSweep(req.StartedBy)
 		if err != nil {
 			s.fail(w, err)
 			return

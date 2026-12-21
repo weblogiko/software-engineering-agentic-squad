@@ -316,6 +316,29 @@ type ConfigResponse struct {
 	Body      ConfigBody `json:"body"`
 }
 
+// Sweep start sources stored on the Sweep row.
+const (
+	SweepManual    = "manual"
+	SweepScheduled = "scheduled"
+	SweepUnknown   = "unknown"
+)
+
+// SweepStartRequest is POST /sweeps. An empty body is accepted and stored as
+// unknown, so a Runner that predates started_by still starts a Sweep.
+type SweepStartRequest struct {
+	StartedBy string `json:"started_by,omitempty"`
+}
+
+// Validate reports whether started_by can be stored.
+func (r SweepStartRequest) Validate() error {
+	switch r.StartedBy {
+	case "", SweepManual, SweepScheduled, SweepUnknown:
+		return nil
+	default:
+		return fmt.Errorf("started_by must be manual, scheduled or unknown")
+	}
+}
+
 // SweepStartResponse is POST /sweeps.
 type SweepStartResponse struct {
 	ID                       string `json:"id"`
