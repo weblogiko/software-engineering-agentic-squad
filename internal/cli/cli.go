@@ -31,7 +31,10 @@ type Env struct {
 	// IsTerminal reports whether Stdin is an interactive terminal.
 	IsTerminal func() bool
 	// ReadPassword reads a line from the terminal without echo.
+	// Tests use it to script hidden answers; production uses Prompt.
 	ReadPassword func(prompt string) (string, error)
+	// Prompt is the interactive UI. Nil means promptui on Stdin/Stdout.
+	Prompt Prompter
 
 	// Overrides for tests; nil or empty means the real thing.
 	GitHubBase string

@@ -22,12 +22,6 @@ func main() {
 		Getenv:     os.Getenv,
 		UserHome:   os.UserHomeDir,
 		IsTerminal: func() bool { return term.IsTerminal(int(os.Stdin.Fd())) },
-		ReadPassword: func(prompt string) (string, error) {
-			os.Stderr.WriteString(prompt)
-			b, err := term.ReadPassword(int(os.Stdin.Fd()))
-			os.Stderr.WriteString("\n")
-			return string(b), err
-		},
 	}
 	os.Exit(cli.Run(ctx, os.Args[1:], e))
 }

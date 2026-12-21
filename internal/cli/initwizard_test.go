@@ -17,6 +17,7 @@ import (
 func (w *initWorld) asTerminal(tokens ...string) *[]string {
 	var prompts []string
 	w.env.IsTerminal = func() bool { return true }
+	w.env.Prompt = &scriptPrompter{e: w.env}
 	w.env.ReadPassword = func(p string) (string, error) {
 		prompts = append(prompts, p)
 		if len(tokens) == 0 {
@@ -45,7 +46,7 @@ func TestWizardFullRunGuidesEveryStepAndAppliesOnlyAfterConfirm(t *testing.T) {
 	for _, want := range []string{
 		"Welcome to the Software Engineering Agentic Squad setup",
 		"Step 1 of 7: Your AI tools", "Available providers: claude, grok",
-		"Which AI tool should the Squad use? (claude or grok)", "Name one. A Sweep launches that tool", "claude auth login",
+		"Which AI tool should the Squad use?", "Name one. A Sweep launches that tool", "claude auth login",
 		"Step 2 of 7: Your GitHub token", "https://github.com/settings/tokens/new", "`repo` and `project`", "never given to an AI tool",
 		"Step 3 of 7: Your Project board", "https://github.com/orgs/acme/projects/3   ->  acme/3",
 		"Step 4 of 7: Repositories to watch", "never be able to", "merge them", "Repository (owner/name) [continue]",
@@ -139,7 +140,7 @@ func TestWizardReasksForABadBoardAndBadRepoAndLanguage(t *testing.T) {
 	}
 	out := w.out.String()
 	for _, want := range []string{"a Project looks like owner/number", "I couldn't open acme/9", "A repository looks like owner/name",
-		"[FAIL] acme/open", "main is not protected", "[FAIL] acme/missing", "Please choose one of: go, python", "Please enter a number from the list"} {
+		"[FAIL] acme/open", "main is not protected", "[FAIL] acme/missing", "Please choose one of the listed answers."} {
 		if !strings.Contains(out, want) {
 			t.Errorf("lacks %q", want)
 		}
@@ -189,7 +190,7 @@ func TestWizardHelpsWhenAnAIToolIsNotLoggedIn(t *testing.T) {
 		loggedIn = true // the next check will pass
 		return out, code, err
 	}
-	if code := w.init(answers("claude", "", "acme/1", "", "1", "", "y")); code != 0 {
+	if code := w.init(answers("claude", "retry", "acme/1", "", "1", "", "y")); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
 	}
 	if !strings.Contains(w.out.String(), "claude isn't ready. Fix the problem above") {
@@ -387,8 +388,8 @@ func TestWizardAcceptsAPathTypedAfterAFailedCheck(t *testing.T) {
 		return nil, 127, errors.New("unexpected")
 	}
 	w.asTerminal(initToken)
-	// The second path is typed at the retry prompt, not after the word "path".
-	if code := w.init(answers("grok", "/opt/not-grok", good, "acme/1", "", "1", "", "y")); code != 0 {
+	// After a failed check the user chooses Enter a path, then types the path.
+	if code := w.init(answers("grok", "/opt/not-grok", "path", good, "acme/1", "", "1", "", "y")); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
 	}
 	if !strings.Contains(w.out.String(), "isn't ready") {
@@ -537,11 +538,15 @@ func TestWizardShowsBackAndQuitOnEveryScreenAndPrompt(t *testing.T) {
 	if n := strings.Count(out, "(type back to return to the previous step, or quit to stop)"); n != wizardSteps {
 		t.Fatalf("%d of %d step screens show the hint", n, wizardSteps)
 	}
-	// Every question the wizard asked ends in the hint.
 	for _, l := range strings.Split(out, "\n") {
-		if strings.Contains(l, "Minutes between checks") || strings.Contains(l, "Apply these changes?") || strings.Contains(l, "Which Project?") {
+		if strings.Contains(l, "Minutes between checks") || strings.Contains(l, "Which Project?") {
 			if !strings.Contains(l, "(back, quit): ") {
 				t.Errorf("prompt without the hint: %q", l)
+			}
+		}
+		if strings.Contains(l, "Apply these changes?") || strings.Contains(l, "Which AI tool should the Squad use?") {
+			if !strings.Contains(l, "b back · q quit") {
+				t.Errorf("select without the hint: %q", l)
 			}
 		}
 	}

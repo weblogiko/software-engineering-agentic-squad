@@ -64,14 +64,19 @@ func (o *onceString) Set(s string) error {
 
 // initUI reads answers and prints progress.
 type initUI struct {
-	e  *Env
-	in *bufio.Reader
+	e *Env
+	p Prompter
 }
 
 func (u *initUI) say(format string, a ...any) { fmt.Fprintf(u.e.Stdout, format+"\n", a...) }
 
-// navHint is shown on every prompt, so quit and back are always visible.
-const navHint = "(back, quit)"
+func (u *initUI) ask(label, def string, validate func(string) error) (string, error) {
+	return u.p.Ask(label, def, validate)
+}
+
+func (u *initUI) choose(label string, items []Choice, cursor int) (Choice, error) {
+	return u.p.Choose(label, items, cursor)
+}
 
 // errQuit means the user typed quit at a question. Nothing has been applied by
 // then, because the wizard changes nothing before its final confirmation.
@@ -99,26 +104,7 @@ func isQuit(s string) bool {
 }
 
 func (u *initUI) line(question, def string) (string, error) {
-	if def != "" {
-		fmt.Fprintf(u.e.Stdout, "%s [%s] %s: ", question, def, navHint)
-	} else {
-		fmt.Fprintf(u.e.Stdout, "%s %s: ", question, navHint)
-	}
-	s, err := u.in.ReadString('\n')
-	if err != nil && s == "" {
-		return "", errors.New("no answer (end of input)")
-	}
-	s = strings.TrimSpace(s)
-	if isQuit(s) {
-		return "", errQuit
-	}
-	if isBack(s) {
-		return "", errBack
-	}
-	if s == "" {
-		return def, nil
-	}
-	return s, nil
+	return u.ask(question, def, nil)
 }
 
 // initState is everything gathered and checked, ready to apply.
@@ -184,7 +170,7 @@ func runInit(ctx context.Context, e *Env, args []string) error {
 	if err := p.CheckSeparation(); err != nil {
 		return err
 	}
-	u := &initUI{e: e, in: bufio.NewReader(e.Stdin)}
+	u := &initUI{e: e, p: e.prompter()}
 	wizard := !f.nonInteractive && !f.tokenStdin && e.IsTerminal != nil && e.IsTerminal()
 	if !wizard && !f.nonInteractive && !f.tokenStdin {
 		return usageErr("squad init is a guided setup and needs a terminal. To run it from a script, use --non-interactive with the flags (see --help) and --token-stdin")
@@ -469,7 +455,7 @@ func checkFromFlags(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 		if !f.tokenStdin {
 			return usageErr("no GitHub token is stored; pass --token-stdin and send the token on stdin")
 		}
-		line, rerr := u.in.ReadString('\n')
+		line, rerr := bufio.NewReader(e.Stdin).ReadString('\n')
 		if rerr != nil && line == "" {
 			return errors.New("--token-stdin: no token on stdin")
 		}

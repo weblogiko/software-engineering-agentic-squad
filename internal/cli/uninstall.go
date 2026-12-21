@@ -1,14 +1,12 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/config"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/schedule"
@@ -52,7 +50,7 @@ func runUninstall(ctx context.Context, e *Env, args []string) error {
 	if !wizard && !yes {
 		return usageErr("squad uninstall is a guided removal and needs a terminal. To run it from a script, pass --yes (with --purge and --keep-binary as wanted)")
 	}
-	u := &initUI{e: e, in: bufio.NewReader(e.Stdin)}
+	u := &initUI{e: e, p: e.prompter()}
 
 	var plan uninstallPlan
 	if wizard {
@@ -128,21 +126,17 @@ func uninstallWizard(u *initUI, p config.Paths, userHome string, purgeFlag, keep
 			if purgeDef {
 				def = "remove"
 			}
-			for {
-				ans, err := u.line(fmt.Sprintf("Keep the data in %s, or remove it? (keep/remove)", p.Root), def)
-				if err != nil {
-					return err
-				}
-				switch strings.ToLower(ans) {
-				case "keep", "k":
-					plan.purge, purgeDef = false, false
-					return nil
-				case "remove", "r":
-					plan.purge, purgeDef = true, true
-					return nil
-				}
-				u.say("Please answer keep or remove (or back, or quit).")
+			items := []Choice{{ID: "keep", Label: "Keep"}, {ID: "remove", Label: "Remove"}}
+			got, err := u.choose(fmt.Sprintf("Keep the data in %s, or remove it?", p.Root), items, cursorFor(items, def))
+			if err != nil {
+				return err
 			}
+			if got.ID == "remove" {
+				plan.purge, purgeDef = true, true
+			} else {
+				plan.purge, purgeDef = false, false
+			}
+			return nil
 		},
 		func() error { // 1. the schedule
 			u.uninstallStep(2, "Scheduled job")
