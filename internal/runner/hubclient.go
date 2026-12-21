@@ -115,10 +115,20 @@ func (c *HubClient) Config(ctx context.Context) (api.ConfigResponse, error) {
 }
 
 // StartSweep asks for the Sweep lease. startedBy is manual or scheduled.
+// A Hub that still requires an empty body answers 400; retry without the
+// body so a Sweep can start before that Hub process is restarted.
 func (c *HubClient) StartSweep(ctx context.Context, startedBy string) (api.SweepStartResponse, error) {
 	var out api.SweepStartResponse
 	err := c.call(ctx, "POST", "/sweeps", api.SweepStartRequest{StartedBy: startedBy}, &out)
+	if err != nil && oldHubRejectsSweepBody(err) {
+		err = c.call(ctx, "POST", "/sweeps", nil, &out)
+	}
 	return out, err
+}
+
+func oldHubRejectsSweepBody(err error) bool {
+	var he *HubError
+	return errors.As(err, &he) && he.Status == http.StatusBadRequest && strings.Contains(he.Body.Detail, "this call takes no body")
 }
 
 // Preflight records check results.

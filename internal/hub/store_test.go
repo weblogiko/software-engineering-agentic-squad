@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -90,6 +91,42 @@ func TestOpenReadOnlyDoesNotCreateOrMigrate(t *testing.T) {
 	}
 	if _, err := ro.db.Exec(`INSERT INTO settings(key,value,updated_at,updated_by) VALUES ('x','1',1,'t')`); err == nil {
 		t.Fatal("read-only open must refuse writes")
+	}
+}
+
+func TestNeedsHumanAndLatestSweepWorkOnASchemaVersion1Database(t *testing.T) {
+	body, err := schemaFS.ReadFile("schema/001_init.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "hub.db")
+	db, err := sql.Open("sqlite", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(string(body)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO sweeps(id, started_at, status, lease_expires_at) VALUES ('sw_1', 100, 'running', 150)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	ro, err := OpenReadOnly(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	items, err := ro.NeedsHuman()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("items %v", items)
+	}
+	latest, err := ro.LatestSweep()
+	if err != nil || latest == nil || latest.StartedBy != "unknown" || latest.LeaseExpiresAt != 150 {
+		t.Fatalf("%+v %v", latest, err)
 	}
 }
 

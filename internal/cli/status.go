@@ -37,9 +37,13 @@ func runStatus(ctx context.Context, e *Env, args []string) error {
 
 	fmt.Fprintln(e.Stdout, "Last Sweep")
 	var store *hub.Store
+	historyReadable := true
+	dbExists := false
 	if _, err := os.Stat(p.HubDB); err == nil {
+		dbExists = true
 		store, err = hub.OpenReadOnly(p.HubDB)
 		if err != nil {
+			historyReadable = false
 			fmt.Fprintf(e.Stdout, "  Hub database: cannot read %s: %v\n", p.HubDB, err)
 		} else {
 			defer store.Close()
@@ -47,6 +51,7 @@ func runStatus(ctx context.Context, e *Env, args []string) error {
 	} else if os.IsNotExist(err) {
 		fmt.Fprintln(e.Stdout, "  none recorded (no Hub database yet)")
 	} else {
+		historyReadable = false
 		fmt.Fprintf(e.Stdout, "  Hub database: %v\n", err)
 	}
 
@@ -60,7 +65,11 @@ func runStatus(ctx context.Context, e *Env, args []string) error {
 			fmt.Fprintln(e.Stdout, "  none recorded")
 		} else {
 			fmt.Fprintf(e.Stdout, "  started: %s (%s ago)\n", fmtUTC(latest.Started), age(now, latest.Started))
-			fmt.Fprintf(e.Stdout, "  status: %s\n", latest.Status)
+			status := latest.Status
+			if latest.Status == "running" && latest.LeaseExpiresAt > 0 && now.Unix() > latest.LeaseExpiresAt {
+				status = "running (lease expired)"
+			}
+			fmt.Fprintf(e.Stdout, "  status: %s\n", status)
 			fmt.Fprintf(e.Stdout, "  trigger: %s\n", latest.StartedBy)
 			if latest.Finished > 0 {
 				fmt.Fprintf(e.Stdout, "  duration: %s\n", time.Duration(latest.Finished-latest.Started)*time.Second)
@@ -79,9 +88,10 @@ func runStatus(ctx context.Context, e *Env, args []string) error {
 		if attempt.Detail != "" {
 			fmt.Fprintf(e.Stdout, "  detail: %s\n", oneLineStatus(attempt.Detail))
 		}
-		if latest != nil && attempt.StartedAt > latest.Started && attempt.Outcome != runner.AttemptFinished && attempt.Outcome != runner.AttemptStarted {
+		inProgress := attemptInProgress(attempt, host.Schedule.IntervalMinutes, now)
+		if latest != nil && attempt.StartedAt >= latest.Started && attempt.Outcome != runner.AttemptFinished && !inProgress {
 			fmt.Fprintln(e.Stdout, "  note: the last attempt did not record a Sweep")
-		} else if latest == nil && attempt.Outcome != runner.AttemptFinished && attempt.Outcome != runner.AttemptStarted {
+		} else if latest == nil && attempt.Outcome != runner.AttemptFinished && !inProgress {
 			fmt.Fprintln(e.Stdout, "  note: the last attempt did not record a Sweep")
 		}
 	}
@@ -106,32 +116,40 @@ func runStatus(ctx context.Context, e *Env, args []string) error {
 		cmd = schedule.OSCmd
 	}
 	var job schedule.Job
+	var inspectErr error
 	if herr != nil {
+		inspectErr = herr
 		fmt.Fprintf(e.Stdout, "  job: cannot find the home directory: %v\n", herr)
 	} else {
-		job, err = schedule.Inspect(ctx, goos, home, uid, cmd)
-		if err != nil {
-			fmt.Fprintf(e.Stdout, "  job: %v\n", err)
+		job, inspectErr = schedule.Inspect(ctx, goos, home, uid, cmd)
+		if inspectErr != nil {
+			fmt.Fprintf(e.Stdout, "  job: %v\n", inspectErr)
 		} else {
 			printJob(e, job, host.Schedule.IntervalMinutes)
 		}
 	}
 
 	paused := false
+	pauseKnown := true
 	if store != nil {
 		paused, err = store.Paused()
 		if err != nil {
 			return err
 		}
+	} else if dbExists || !historyReadable {
+		pauseKnown = false
 	}
-	if paused {
+	switch {
+	case !pauseKnown:
+		fmt.Fprintln(e.Stdout, "  Hub pause: unknown")
+	case paused:
 		fmt.Fprintln(e.Stdout, "  Hub pause: paused")
-	} else {
+	default:
 		fmt.Fprintln(e.Stdout, "  Hub pause: not paused")
 	}
 
-	problems := scheduleProblems(job, host.Schedule.IntervalMinutes, paused, latest, attempt, now)
-	if len(problems) == 0 && herr == nil && job.Installed {
+	problems := scheduleProblems(job, inspectErr, host.Schedule.IntervalMinutes, pauseKnown, paused, historyReadable, latest, attempt, now)
+	if len(problems) == 0 && inspectErr == nil && job.Installed {
 		fmt.Fprintln(e.Stdout, "  working: yes")
 	} else {
 		fmt.Fprintln(e.Stdout, "  working: no")
@@ -142,7 +160,11 @@ func runStatus(ctx context.Context, e *Env, args []string) error {
 
 	fmt.Fprintln(e.Stdout, "\nNeeds Human")
 	if store == nil {
-		fmt.Fprintln(e.Stdout, "  unknown (no Hub database)")
+		if !historyReadable {
+			fmt.Fprintln(e.Stdout, "  unknown (Hub database cannot be read)")
+		} else {
+			fmt.Fprintln(e.Stdout, "  unknown (no Hub database)")
+		}
 		return nil
 	}
 	items, err := store.NeedsHuman()
@@ -196,6 +218,8 @@ func printJob(e *Env, job schedule.Job, wantInterval int) {
 		if job.IntervalMinutes != wantInterval {
 			fmt.Fprintf(e.Stdout, "  job interval does not match host config (%d minutes)\n", wantInterval)
 		}
+	} else if job.Installed {
+		fmt.Fprintln(e.Stdout, "  job interval: cannot be read")
 	}
 	if job.Installed && !job.HasTriggerMarker {
 		fmt.Fprintln(e.Stdout, "  trigger marker: missing; re-run `squad init` so scheduled Sweeps are recorded as scheduled")
@@ -204,28 +228,44 @@ func printJob(e *Env, job schedule.Job, wantInterval int) {
 	}
 }
 
-func scheduleProblems(job schedule.Job, interval int, paused bool, latest *hub.SweepRow, attempt *runner.LastAttempt, now time.Time) []string {
+func scheduleProblems(job schedule.Job, inspectErr error, interval int, pauseKnown, paused, historyReadable bool, latest *hub.SweepRow, attempt *runner.LastAttempt, now time.Time) []string {
 	var out []string
-	if !job.Installed {
+	if inspectErr != nil {
+		out = append(out, "the schedule could not be inspected: "+inspectErr.Error())
+	} else if !job.Installed {
 		out = append(out, "the schedule is not installed")
 	} else if !job.Loaded {
-		out = append(out, "the schedule is installed but not loaded")
+		if job.Detail != "" {
+			out = append(out, job.Detail)
+		} else {
+			out = append(out, "the schedule is installed but not loaded")
+		}
 	}
-	if job.Installed && job.IntervalMinutes > 0 && job.IntervalMinutes != interval {
+	if inspectErr == nil && job.Installed && job.IntervalMinutes == 0 {
+		out = append(out, "the job interval cannot be read")
+	} else if inspectErr == nil && job.Installed && job.IntervalMinutes != interval {
 		out = append(out, fmt.Sprintf("the job interval is %d minutes and host config is %d minutes", job.IntervalMinutes, interval))
 	}
-	if paused {
+	if !pauseKnown {
+		out = append(out, "the Hub pause state is unknown")
+	} else if paused {
 		out = append(out, "the Hub is paused")
 	}
+	if !historyReadable {
+		out = append(out, "Hub history cannot be read")
+	}
 	window := scheduleWindow(interval)
+	inProgress := attemptInProgress(attempt, interval, now)
 	switch {
-	case latest == nil && (attempt == nil || attempt.Outcome != runner.AttemptStarted):
+	case !historyReadable:
+		// Freshness needs the Hub row; the unreadable-history problem already covers this.
+	case latest == nil && !inProgress:
 		out = append(out, "no Sweep has run yet")
 	case latest != nil && now.Unix()-latest.Started > int64(window/time.Second):
 		out = append(out, fmt.Sprintf("the last Sweep started more than %s ago", window))
 	}
-	if attempt != nil && attempt.Trigger == "scheduled" && attempt.Outcome != runner.AttemptFinished && attempt.Outcome != runner.AttemptStarted {
-		if latest == nil || attempt.StartedAt > latest.Started {
+	if attempt != nil && attempt.Trigger == "scheduled" && attempt.Outcome != runner.AttemptFinished && !inProgress {
+		if latest == nil || attempt.StartedAt >= latest.Started {
 			detail := attempt.Detail
 			if detail == "" {
 				detail = attempt.Outcome
@@ -234,6 +274,16 @@ func scheduleProblems(job schedule.Job, interval int, paused bool, latest *hub.S
 		}
 	}
 	return out
+}
+
+// attemptInProgress is true while a last attempt is still marked started and
+// younger than the schedule window. A killed Sweep leaves started behind, and
+// after that window it is an attempt that did not record a Sweep.
+func attemptInProgress(attempt *runner.LastAttempt, intervalMinutes int, now time.Time) bool {
+	if attempt == nil || attempt.Outcome != runner.AttemptStarted {
+		return false
+	}
+	return now.Unix()-attempt.StartedAt <= int64(scheduleWindow(intervalMinutes)/time.Second)
 }
 
 // scheduleWindow is the last interval plus slack: one extra interval, or 2

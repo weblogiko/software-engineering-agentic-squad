@@ -227,7 +227,10 @@ A typical first run:
 squad init                      # the guided setup
 squad user add <name>           # create a Hub login
 squad hub serve                 # start the Hub; the schedule runs `squad sweep`
+squad status                    # last Sweep, schedule, and Needs Human
 ```
+
+After upgrading the `squad` binary, re-run `squad init` so the scheduled job records Sweeps as scheduled, and restart `squad hub serve` so the Hub stores that trigger. A Sweep still starts against a Hub process that has not been restarted yet; until that restart the trigger is stored as `unknown`.
 
 State lives in `$SQUAD_HOME` (default `~/.squad`).
 

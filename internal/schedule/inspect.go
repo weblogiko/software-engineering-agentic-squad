@@ -32,7 +32,22 @@ func Inspect(ctx context.Context, goos, home string, uid int, run Cmd) (Job, err
 		return inspectLaunchd(ctx, home, uid, run)
 	case "linux":
 		if _, err := run(ctx, "", "systemctl", "--user", "--version"); err == nil {
-			return inspectSystemd(ctx, home, run)
+			job, err := inspectSystemd(ctx, home, run)
+			if err != nil {
+				return job, err
+			}
+			if job.Installed {
+				return job, nil
+			}
+			// Install falls back to cron, and a machine may have changed method.
+			cronJob, cronErr := inspectCron(ctx, run)
+			if cronErr != nil {
+				return cronJob, cronErr
+			}
+			if cronJob.Installed {
+				return cronJob, nil
+			}
+			return job, nil
 		}
 		return inspectCron(ctx, run)
 	default:
@@ -88,9 +103,16 @@ func inspectSystemd(ctx context.Context, home string, run Cmd) (Job, error) {
 	if n, ok := systemdMinutes(string(tb)); ok {
 		j.IntervalMinutes = n
 	}
-	if sb, err := os.ReadFile(service); err == nil {
-		j.HasTriggerMarker = strings.Contains(string(sb), "SQUAD_SWEEP_TRIGGER")
+	sb, err := os.ReadFile(service)
+	if err != nil {
+		if os.IsNotExist(err) {
+			j.Loaded = false
+			j.Detail = "the systemd service file is missing"
+			return j, nil
+		}
+		return j, err
 	}
+	j.HasTriggerMarker = strings.Contains(string(sb), "SQUAD_SWEEP_TRIGGER")
 	_, enabledErr := run(ctx, "", "systemctl", "--user", "is-enabled", systemdUnit+".timer")
 	_, activeErr := run(ctx, "", "systemctl", "--user", "is-active", systemdUnit+".timer")
 	j.Loaded = enabledErr == nil && activeErr == nil

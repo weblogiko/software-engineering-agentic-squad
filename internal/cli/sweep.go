@@ -44,13 +44,17 @@ func runSweep(ctx context.Context, e *Env, args []string) error {
 	trigger := sweepTrigger(e.Getenv)
 	started := e.now().Unix()
 	record := func(outcome, detail string) {
-		_ = runner.WriteLastAttempt(p.LastSweepFile, runner.LastAttempt{
+		if err := runner.WriteLastAttempt(p.LastSweepFile, runner.LastAttempt{
 			StartedAt: started, FinishedAt: e.now().Unix(), Trigger: trigger, Outcome: outcome, Detail: detail,
-		})
+		}); err != nil {
+			fmt.Fprintf(e.Stderr, "cannot record the last Sweep attempt: %v\n", err)
+		}
 	}
-	_ = runner.WriteLastAttempt(p.LastSweepFile, runner.LastAttempt{
+	if err := runner.WriteLastAttempt(p.LastSweepFile, runner.LastAttempt{
 		StartedAt: started, Trigger: trigger, Outcome: runner.AttemptStarted,
-	})
+	}); err != nil {
+		fmt.Fprintf(e.Stderr, "cannot record the last Sweep attempt: %v\n", err)
+	}
 
 	host, _, err := config.Load(p.ConfigFile)
 	if err != nil {

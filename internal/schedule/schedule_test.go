@@ -354,3 +354,42 @@ func TestInspectMissingJob(t *testing.T) {
 		t.Fatalf("%+v %v", job, err)
 	}
 }
+
+func TestInspectLinuxFallsBackToCronWhenTheTimerIsMissing(t *testing.T) {
+	s := spec(t, "linux")
+	line, err := CronLine(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeCmd{reply: map[string]struct {
+		out string
+		err error
+	}{
+		"systemctl --user --version": {},
+		"crontab -l":                 {out: mergeCron("", line)},
+	}}
+	job, err := Inspect(context.Background(), "linux", s.Home, s.UID, f.run)
+	if err != nil || !job.Installed || job.Method != "cron" || job.IntervalMinutes != 30 || !job.HasTriggerMarker {
+		t.Fatalf("%+v %v", job, err)
+	}
+}
+
+func TestInspectSystemdRequiresTheServiceFile(t *testing.T) {
+	s := spec(t, "linux")
+	dir := filepath.Join(s.Home, ".config", "systemd", "user")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, timer := SystemdUnits(s)
+	if err := os.WriteFile(filepath.Join(dir, systemdUnit+".timer"), []byte(timer), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeCmd{reply: map[string]struct {
+		out string
+		err error
+	}{"systemctl --user --version": {}}}
+	job, err := Inspect(context.Background(), "linux", s.Home, s.UID, f.run)
+	if err != nil || !job.Installed || job.Loaded || job.Detail != "the systemd service file is missing" {
+		t.Fatalf("%+v %v", job, err)
+	}
+}

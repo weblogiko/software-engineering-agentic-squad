@@ -131,6 +131,9 @@ func (s *Store) NeedsHuman() ([]NeedsHumanItem, error) {
 	} else if err != nil && !errors.Is(err, errNotFound) {
 		return nil, err
 	}
+	if !s.hasTable("retry_clears") {
+		return out, nil
+	}
 	rows, err = s.db.Query(`SELECT min(r.ticket), count(*), min(r.started_at), max(r.started_at),
 			(SELECT x.error FROM runs x WHERE lower(x.ticket) = lower(r.ticket) AND x.status IN ('failed', 'abandoned') ORDER BY x.rowid DESC LIMIT 1)
 		FROM runs r
@@ -166,11 +169,12 @@ func (s *Store) NeedsHuman() ([]NeedsHumanItem, error) {
 
 // SweepRow is one Sweep in the Activity and Health pages.
 type SweepRow struct {
-	ID, Status    string
-	Started       int64
-	Finished      int64
-	ConfigVersion int
-	StartedBy     string // manual, scheduled or unknown; empty on a schema older than 3
+	ID, Status     string
+	Started        int64
+	Finished       int64
+	ConfigVersion  int
+	StartedBy      string // manual, scheduled or unknown; empty on a schema older than 3
+	LeaseExpiresAt int64
 }
 
 // LatestSweep returns the newest Sweep of any status, or nil if none exist.
@@ -178,11 +182,11 @@ func (s *Store) LatestSweep() (*SweepRow, error) {
 	var r SweepRow
 	var err error
 	if s.hasStartedBy() {
-		err = s.db.QueryRow(`SELECT id, status, started_at, COALESCE(finished_at, 0), COALESCE(config_version, 0), started_by
-			FROM sweeps ORDER BY started_at DESC, rowid DESC LIMIT 1`).Scan(&r.ID, &r.Status, &r.Started, &r.Finished, &r.ConfigVersion, &r.StartedBy)
+		err = s.db.QueryRow(`SELECT id, status, started_at, COALESCE(finished_at, 0), COALESCE(config_version, 0), started_by, lease_expires_at
+			FROM sweeps ORDER BY started_at DESC, rowid DESC LIMIT 1`).Scan(&r.ID, &r.Status, &r.Started, &r.Finished, &r.ConfigVersion, &r.StartedBy, &r.LeaseExpiresAt)
 	} else {
-		err = s.db.QueryRow(`SELECT id, status, started_at, COALESCE(finished_at, 0), COALESCE(config_version, 0)
-			FROM sweeps ORDER BY started_at DESC, rowid DESC LIMIT 1`).Scan(&r.ID, &r.Status, &r.Started, &r.Finished, &r.ConfigVersion)
+		err = s.db.QueryRow(`SELECT id, status, started_at, COALESCE(finished_at, 0), COALESCE(config_version, 0), lease_expires_at
+			FROM sweeps ORDER BY started_at DESC, rowid DESC LIMIT 1`).Scan(&r.ID, &r.Status, &r.Started, &r.Finished, &r.ConfigVersion, &r.LeaseExpiresAt)
 		r.StartedBy = "unknown"
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -195,6 +199,12 @@ func (s *Store) LatestSweep() (*SweepRow, error) {
 		r.StartedBy = "unknown"
 	}
 	return &r, nil
+}
+
+func (s *Store) hasTable(name string) bool {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, name).Scan(&n)
+	return err == nil && n > 0
 }
 
 func (s *Store) hasStartedBy() bool {

@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -86,5 +87,32 @@ func TestHubClientSendsBearerAndDecodesErrors(t *testing.T) {
 	}
 	if err := c.Health(context.Background()); err == nil {
 		t.Fatal("a redirect must be an error, not followed")
+	}
+}
+
+func TestStartSweepRetriesAnEmptyBodyWhenTheHubRejectsJSON(t *testing.T) {
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(b))
+		if len(b) > 0 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"bad-request","detail":"this call takes no body"}`))
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"sw_1","lease_expires_at":1,"config_version":1,"heartbeat_interval_seconds":45}`))
+	}))
+	defer srv.Close()
+	c, err := NewHubClient(strings.TrimPrefix(srv.URL, "http://"), secrets.New("s"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := c.StartSweep(context.Background(), api.SweepManual)
+	if err != nil || out.ID != "sw_1" {
+		t.Fatalf("%+v %v", out, err)
+	}
+	if len(bodies) != 2 || bodies[0] == "" || bodies[1] != "" {
+		t.Fatalf("bodies %q", bodies)
 	}
 }
