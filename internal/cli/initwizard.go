@@ -23,35 +23,21 @@ const wizardSteps = 7
 func (u *initUI) step(n int, title string) {
 	u.say("")
 	u.say("── Step %d of %d: %s ──", n, wizardSteps, title)
-	u.say("(type back to return to the previous step, or quit to stop)")
+	u.say("(on a list, b goes back and q quits; on a typed question, type back or quit)")
 	u.say("")
 }
 
 func (u *initUI) yesNo(question string, def bool) (bool, error) {
-	hint := "[Y/n]"
-	if !def {
-		hint = "[y/N]"
+	id := "no"
+	if def {
+		id = "yes"
 	}
-	for {
-		fmt.Fprintf(u.e.Stdout, "%s %s %s: ", question, hint, navHint)
-		s, err := u.in.ReadString('\n')
-		if err != nil && s == "" {
-			return false, errors.New("no answer (end of input)")
-		}
-		switch strings.ToLower(strings.TrimSpace(s)) {
-		case "q", "quit", "exit":
-			return false, errQuit
-		case "b", "back":
-			return false, errBack
-		case "":
-			return def, nil
-		case "y", "yes":
-			return true, nil
-		case "n", "no":
-			return false, nil
-		}
-		u.say("Please answer y or n (or back, or quit).")
+	items := yesNoItems()
+	got, err := u.choose(question, items, cursorFor(items, id))
+	if err != nil {
+		return false, err
 	}
+	return got.ID == "yes", nil
 }
 
 // runWizard walks the user through every question, checking each answer as it
@@ -69,9 +55,9 @@ func runWizard(ctx context.Context, e *Env, u *initUI, f initFlags, st *initStat
 	u.say("  - Nothing is changed on this machine or on GitHub until you confirm at the end.")
 	u.say("  - Nothing is ever deleted, and the schedule that runs the Squad is installed last.")
 	u.say("  - You can run `squad init` again whenever you like; it changes only what differs.")
-	u.say("  - Press Enter to accept the answer shown in [brackets].")
-	u.say("  - Type back at any question to return to the previous step; your answers are kept.")
-	u.say("  - Type quit at any question to stop. Nothing is changed if you do (Ctrl-C works too).")
+	u.say("  - Press Enter to accept the suggested answer.")
+	u.say("  - On a list, press b to go back or q to quit. On a typed question, type back or quit.")
+	u.say("  - Ctrl-C also stops. Nothing is changed if you quit.")
 
 	steps := []func(f initFlags) error{
 		func(f initFlags) error { return wizPlatforms(ctx, e, u, f, st) },
@@ -145,22 +131,21 @@ func wizPlatforms(ctx context.Context, e *Env, u *initUI, f initFlags, st *initS
 			def = on[0]
 		}
 	}
+	items := make([]Choice, 0, len(config.KnownPlatforms))
+	for _, name := range config.KnownPlatforms {
+		items = append(items, Choice{ID: name, Label: name})
+	}
 	for {
-		ans, err := u.line("Which AI tool should the Squad use? ("+strings.Join(config.KnownPlatforms, " or ")+")", def)
+		got, err := u.choose("Which AI tool should the Squad use?", items, cursorFor(items, def))
 		if err != nil {
 			return err
-		}
-		chosen := splitList(ans)
-		if len(chosen) != 1 || !isKnownPlatform(chosen[0]) {
-			u.say("Name one of these: %s.", strings.Join(config.KnownPlatforms, ", "))
-			continue
 		}
 		for k := range h.Platforms {
 			pc := h.Platforms[k]
 			pc.Enabled = false
 			h.Platforms[k] = pc
 		}
-		ok, err := wizOnePlatform(ctx, e, u, f, st, chosen[0])
+		ok, err := wizOnePlatform(ctx, e, u, f, st, got.ID)
 		if err != nil {
 			return err
 		}
@@ -170,19 +155,6 @@ func wizPlatforms(ctx context.Context, e *Env, u *initUI, f initFlags, st *initS
 		u.say("")
 		u.say("No AI tool is ready yet. The Squad needs one. Let's try again.")
 	}
-}
-
-// looksLikePath reports whether an answer is a path rather than
-// "skip", "path", or a bare command name.
-func looksLikePath(s string) bool {
-	s = strings.TrimSpace(s)
-	if len(s) >= 2 {
-		q := s[0]
-		if (q == '"' || q == '\'') && s[len(s)-1] == q {
-			s = strings.TrimSpace(s[1 : len(s)-1])
-		}
-	}
-	return s != "" && (strings.HasPrefix(s, "~") || strings.ContainsAny(s, `/\`))
 }
 
 // wizOnePlatform checks one platform, helping the user fix problems. It
@@ -251,34 +223,30 @@ func wizOnePlatform(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 			return true, nil
 		}
 		u.say("")
-		u.say("%s isn't ready. Fix the problem above in another window, then press Enter to check again.", name)
-		opts := "or type 'skip' to leave it out"
-		if name == "grok" {
-			opts = "paste a path to use that, type 'path' to be asked again, or 'skip' to leave it out"
+		u.say("%s isn't ready. Fix the problem above in another window, then retry the check.", name)
+		items := []Choice{
+			{ID: "retry", Label: "Retry the check"},
+			{ID: "skip", Label: "Skip this tool"},
 		}
-		ans, err := u.line("Press Enter to retry, "+opts, "")
+		if name == "grok" {
+			items = []Choice{
+				{ID: "retry", Label: "Retry the check"},
+				{ID: "path", Label: "Enter a path"},
+				{ID: "skip", Label: "Skip this tool"},
+			}
+		}
+		got, err := u.choose("What should I do?", items, 0)
 		if err != nil {
 			return false, err
 		}
-		switch strings.ToLower(ans) {
+		switch got.ID {
 		case "skip":
 			pc.Enabled = false
 			h.Platforms[name] = pc
 			return false, nil
 		case "path":
-			if name == "grok" {
-				if err := askGrokPath(); err != nil {
-					return false, err
-				}
-			}
-		default:
-			if name == "grok" && looksLikePath(ans) {
-				resolved, rerr := platform.ResolveUserGrokPath(ctx, run, ans, machine, env)
-				if rerr != nil {
-					u.say("%s.", rerr.Error())
-					continue
-				}
-				pc.Path = resolved
+			if err := askGrokPath(); err != nil {
+				return false, err
 			}
 		}
 	}
@@ -337,11 +305,10 @@ func wizToken(ctx context.Context, e *Env, u *initUI, f initFlags, st *initState
 	const attempts = 3
 	for i := 1; i <= attempts; i++ {
 		u.say("")
-		raw, err := e.ReadPassword("GitHub token (input is hidden) " + navHint + ": ")
+		raw, err := u.p.Secret("GitHub token (input is hidden) " + promptNavHint)
 		if err != nil {
-			return err
+			return mapPromptErr(err)
 		}
-		fmt.Fprintln(e.Stdout)
 		raw = strings.TrimSpace(raw)
 		if isQuit(raw) {
 			return errQuit
@@ -798,21 +765,17 @@ func wizRepoProblem(ctx context.Context, u *initUI, st *initState, name string, 
 }
 
 func wizStack(u *initUI, repo string) (string, error) {
-	u.say("  What is %s mainly written in? Choose one: %s.", repo, strings.Join(stacks, ", "))
-	u.say("  (javascript covers Node.js, TypeScript, React and SvelteKit.) This picks which agents work on it.")
-	for {
-		s, err := u.line("  Main language of "+repo, "go")
-		if err != nil {
-			return "", err
-		}
-		s = strings.ToLower(s)
-		for _, k := range stacks {
-			if k == s {
-				return s, nil
-			}
-		}
-		u.say("  Please choose one of: %s.", strings.Join(stacks, ", "))
+	u.say("  What is %s mainly written in? javascript covers Node.js, TypeScript, React and SvelteKit.", repo)
+	u.say("  This picks which agents work on it.")
+	items := make([]Choice, 0, len(stacks))
+	for _, k := range stacks {
+		items = append(items, Choice{ID: k, Label: k})
 	}
+	got, err := u.choose("Main language of "+repo, items, cursorFor(items, "go"))
+	if err != nil {
+		return "", err
+	}
+	return got.ID, nil
 }
 
 // ---- 5. Agents ----
@@ -857,36 +820,37 @@ func wizAgents(u *initUI, f initFlags, st *initState) error {
 	if f.agents != "" {
 		cur = splitList(f.agents)
 	}
+	items := []Choice{
+		{ID: "1", Label: "None yet"},
+		{ID: "2", Label: "Solo dev"},
+		{ID: "3", Label: "Delivery team"},
+		{ID: "4", Label: "Full squad"},
+	}
 	if len(cur) > 0 {
 		u.say("")
 		u.say("Currently enabled: %s", strings.Join(cur, ", "))
-		u.say("  0  Keep the current list")
+		items = append([]Choice{{ID: "0", Label: "Keep the current list"}}, items...)
 		def = "0"
 	}
-	for {
-		ans, err := u.line("Choose a preset", def)
-		if err != nil {
-			return err
-		}
-		n, err := strconv.Atoi(ans)
-		switch {
-		case err != nil || n < 0 || n > 4 || (n == 0 && len(cur) == 0):
-			u.say("Please enter a number from the list.")
-			continue
-		case n == 0:
-			st.want.EnabledAgents = cur
-		case n == 1:
-			st.want.EnabledAgents = []string{}
-		default:
-			st.want.EnabledAgents = agentsFor(n, stk)
-		}
-		if len(st.want.EnabledAgents) == 0 {
-			u.say("No agents enabled.")
-		} else {
-			u.say("Enabled: %s", strings.Join(st.want.EnabledAgents, ", "))
-		}
-		return nil
+	got, err := u.choose("Choose a preset", items, cursorFor(items, def))
+	if err != nil {
+		return err
 	}
+	switch got.ID {
+	case "0":
+		st.want.EnabledAgents = cur
+	case "1":
+		st.want.EnabledAgents = []string{}
+	default:
+		n, _ := strconv.Atoi(got.ID)
+		st.want.EnabledAgents = agentsFor(n, stk)
+	}
+	if len(st.want.EnabledAgents) == 0 {
+		u.say("No agents enabled.")
+	} else {
+		u.say("Enabled: %s", strings.Join(st.want.EnabledAgents, ", "))
+	}
+	return nil
 }
 
 // ---- 6. Schedule ----
@@ -901,7 +865,13 @@ func wizInterval(u *initUI, f initFlags, st *initState) error {
 		def = f.interval
 	}
 	for {
-		ans, err := u.line("Minutes between checks", strconv.Itoa(def))
+		ans, err := u.ask("Minutes between checks", strconv.Itoa(def), func(s string) error {
+			n, err := strconv.Atoi(s)
+			if err != nil || n < config.MinIntervalMinutes || n > 24*60 {
+				return fmt.Errorf("Please enter a whole number of minutes from %d to %d.", config.MinIntervalMinutes, 24*60)
+			}
+			return nil
+		})
 		if err != nil {
 			return err
 		}

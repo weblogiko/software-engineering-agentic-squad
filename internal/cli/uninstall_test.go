@@ -28,6 +28,9 @@ func uninstallEnv(t *testing.T, stdin string, terminal bool) (e *Env, out *strin
 	te, o, _ := testEnv(home)
 	te.Stdin = strings.NewReader(stdin)
 	te.IsTerminal = func() bool { return terminal }
+	if terminal {
+		te.Prompt = &scriptPrompter{e: te}
+	}
 	te.UserHome = func() (string, error) { return userHome, nil }
 	te.GOOS = "darwin"
 	te.UID = 501
@@ -96,10 +99,13 @@ func TestUninstallWizardKeepData(t *testing.T) {
 	if exists(exe) || !exists(home) || !strings.Contains(strings.Join(*cmds, "\n"), "launchctl bootout") {
 		t.Errorf("exe %v home %v cmds %v\n%s", exists(exe), exists(home), *cmds, out)
 	}
-	for _, want := range []string{"Step 1 of 4", "Step 4 of 4", "Your data", "Keep the data in " + home + ", or remove it?", "(back, quit)"} {
+	for _, want := range []string{"Step 1 of 4", "Step 4 of 4", "Your data", "Keep the data in " + home + ", or remove it?"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q", want)
 		}
+	}
+	if !strings.Contains(out.String(), "b back · q quit") {
+		t.Errorf("select questions should show the back/quit keys: %s", out)
 	}
 }
 
@@ -211,7 +217,7 @@ func TestUninstallWizardAsksKeepOrRemoveFirst(t *testing.T) {
 		t.Fatalf("code %d home %v\n%s", c, exists(home), out)
 	}
 	o := out.String()
-	if !strings.Contains(o, "Please answer keep or remove") || strings.Contains(strings.ToLower(o), "purge") {
+	if !strings.Contains(o, "Please choose one of the listed answers.") || strings.Contains(strings.ToLower(o), "purge") {
 		t.Errorf("unexpected output:\n%s", o)
 	}
 	if i, j := strings.Index(o, "Step 1 of 4: Your data"), strings.Index(o, "Step 2 of 4: Scheduled job"); i < 0 || j < i {

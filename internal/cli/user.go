@@ -40,12 +40,12 @@ func readPassword(e *Env, fromStdin, confirm bool) (string, error) {
 	if !e.IsTerminal() {
 		return "", usageErr("not a terminal: pass --password-stdin and send the password on stdin")
 	}
-	pw, err := e.ReadPassword("Password: ")
+	pw, err := e.prompter().Secret("Password")
 	if err != nil {
 		return "", err
 	}
 	if confirm {
-		again, err := e.ReadPassword("Repeat password: ")
+		again, err := e.prompter().Secret("Repeat password")
 		if err != nil {
 			return "", err
 		}
