@@ -170,6 +170,51 @@ type SweepRow struct {
 	Started       int64
 	Finished      int64
 	ConfigVersion int
+	StartedBy     string // manual, scheduled or unknown; empty on a schema older than 3
+}
+
+// LatestSweep returns the newest Sweep of any status, or nil if none exist.
+func (s *Store) LatestSweep() (*SweepRow, error) {
+	var r SweepRow
+	var err error
+	if s.hasStartedBy() {
+		err = s.db.QueryRow(`SELECT id, status, started_at, COALESCE(finished_at, 0), COALESCE(config_version, 0), started_by
+			FROM sweeps ORDER BY started_at DESC, rowid DESC LIMIT 1`).Scan(&r.ID, &r.Status, &r.Started, &r.Finished, &r.ConfigVersion, &r.StartedBy)
+	} else {
+		err = s.db.QueryRow(`SELECT id, status, started_at, COALESCE(finished_at, 0), COALESCE(config_version, 0)
+			FROM sweeps ORDER BY started_at DESC, rowid DESC LIMIT 1`).Scan(&r.ID, &r.Status, &r.Started, &r.Finished, &r.ConfigVersion)
+		r.StartedBy = "unknown"
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if r.StartedBy == "" {
+		r.StartedBy = "unknown"
+	}
+	return &r, nil
+}
+
+func (s *Store) hasStartedBy() bool {
+	rows, err := s.db.Query(`PRAGMA table_info(sweeps)`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, ctype string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return false
+		}
+		if name == "started_by" {
+			return true
+		}
+	}
+	return false
 }
 
 // RunRow is one Run in the Activity page.

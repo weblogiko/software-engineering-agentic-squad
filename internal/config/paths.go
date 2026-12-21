@@ -33,6 +33,9 @@ type Paths struct {
 
 	RunDir   string
 	LockFile string
+	// LastSweepFile is the last `squad sweep` attempt on this machine, written
+	// even when the Hub never recorded a Sweep.
+	LastSweepFile string
 	// ConfigCache holds the last configuration the Runner validated, used if
 	// the Hub later serves an invalid one (docs/hub-api.md).
 	ConfigCache string
@@ -58,6 +61,7 @@ func PathsAt(root string) Paths {
 		TLSKey:              filepath.Join(tls, "hub.key"),
 		RunDir:              run,
 		LockFile:            filepath.Join(run, "sweep.lock"),
+		LastSweepFile:       filepath.Join(run, "last-sweep.json"),
 		ConfigCache:         filepath.Join(run, "config-cache.json"),
 		LogsDir:             filepath.Join(root, "logs"),
 	}

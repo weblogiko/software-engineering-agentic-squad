@@ -160,12 +160,13 @@ The reasoning is in [ADR 0002](docs/adr/0002-humans-merge-enforced-by-credential
 
 ## Usage
 
-One binary, `squad`. Only the first seven commands exist so far; the rest are the intended interface.
+One binary, `squad`. Only the first eight commands exist so far; the rest are the intended interface.
 
 | Command | Purpose | Exists |
 |---------|---------|--------|
 | `squad init` | Configuration script. Safe to re-run. | yes |
 | `squad sweep` | Run one Sweep: pre-flight, fetch, then review or revise open squad PRs for enabled Agents. Normally invoked by the scheduler. | yes |
+| `squad status` | Show when the last Sweep ran, whether it was manual or scheduled, whether the schedule is on and working, and a short Needs Human list. Reads the Hub database on this machine, so it works when `squad hub serve` is stopped. | yes |
 | `squad hub serve` | Run the Hub server. | yes |
 | `squad user add\|passwd\|role\|remove\|list` | Manage Hub users (host only). | yes |
 | `squad config platform` | Show or switch the one AI platform this machine launches. Host only. | yes |

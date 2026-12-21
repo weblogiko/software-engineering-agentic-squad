@@ -114,10 +114,10 @@ func (c *HubClient) Config(ctx context.Context) (api.ConfigResponse, error) {
 	return out, err
 }
 
-// StartSweep asks for the Sweep lease.
-func (c *HubClient) StartSweep(ctx context.Context) (api.SweepStartResponse, error) {
+// StartSweep asks for the Sweep lease. startedBy is manual or scheduled.
+func (c *HubClient) StartSweep(ctx context.Context, startedBy string) (api.SweepStartResponse, error) {
 	var out api.SweepStartResponse
-	err := c.call(ctx, "POST", "/sweeps", nil, &out)
+	err := c.call(ctx, "POST", "/sweeps", api.SweepStartRequest{StartedBy: startedBy}, &out)
 	return out, err
 }
 

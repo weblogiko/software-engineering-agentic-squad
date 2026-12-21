@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/weblogiko/software-engineering-agentic-squad/internal/api"
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/secrets"
 )
 
@@ -73,7 +74,7 @@ func TestHubClientSendsBearerAndDecodesErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.StartSweep(context.Background())
+	_, err = c.StartSweep(context.Background(), api.SweepManual)
 	if !IsHubCode(err, "sweep-active") {
 		t.Fatalf("%v", err)
 	}

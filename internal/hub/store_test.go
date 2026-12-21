@@ -47,7 +47,7 @@ func TestOpenCreatesPrivateFileAndMigratesIdempotently(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v, _ := s.SchemaVersion(); v != 2 {
+	if v, _ := s.SchemaVersion(); v != 3 {
 		t.Fatalf("schema version = %d", v)
 	}
 	s.Close()
@@ -60,8 +60,36 @@ func TestOpenCreatesPrivateFileAndMigratesIdempotently(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s2.Close()
-	if v, _ := s2.SchemaVersion(); v != 2 {
+	if v, _ := s2.SchemaVersion(); v != 3 {
 		t.Fatalf("schema version after reopen = %d", v)
+	}
+}
+
+func TestOpenReadOnlyDoesNotCreateOrMigrate(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "nope.db")
+	if _, err := OpenReadOnly(missing); err == nil {
+		t.Fatal("missing database must fail")
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatal("OpenReadOnly must not create the file")
+	}
+	p := filepath.Join(dir, "hub.db")
+	s, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	ro, err := OpenReadOnly(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	if _, err := ro.LatestSweep(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ro.db.Exec(`INSERT INTO settings(key,value,updated_at,updated_by) VALUES ('x','1',1,'t')`); err == nil {
+		t.Fatal("read-only open must refuse writes")
 	}
 }
 

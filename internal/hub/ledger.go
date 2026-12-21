@@ -223,7 +223,14 @@ func (s *Store) ExpireLeases() (sweeps, runs int, err error) {
 // ---- sweeps --------------------------------------------------------------
 
 // StartSweep grants the Sweep lease, or returns ErrSweepActive or ErrPaused.
-func (s *Store) StartSweep() (api.SweepStartResponse, error) {
+// startedBy is manual, scheduled or unknown; empty means unknown.
+func (s *Store) StartSweep(startedBy string) (api.SweepStartResponse, error) {
+	if startedBy == "" {
+		startedBy = api.SweepUnknown
+	}
+	if err := (api.SweepStartRequest{StartedBy: startedBy}).Validate(); err != nil {
+		return api.SweepStartResponse{}, err
+	}
 	var out api.SweepStartResponse
 	err := s.inTx(func(tx *sql.Tx) error {
 		now := s.now().Unix()
@@ -258,8 +265,8 @@ func (s *Store) StartSweep() (api.SweepStartResponse, error) {
 			ID: newID("sw"), LeaseExpiresAt: now + int64(api.SweepLease/time.Second),
 			ConfigVersion: cfg.Version, HeartbeatIntervalSeconds: int(api.HeartbeatInterval / time.Second),
 		}
-		if _, err := tx.Exec(`INSERT INTO sweeps(id, started_at, status, lease_expires_at, config_version) VALUES (?, ?, 'running', ?, ?)`,
-			out.ID, now, out.LeaseExpiresAt, cfg.Version); err != nil {
+		if _, err := tx.Exec(`INSERT INTO sweeps(id, started_at, status, lease_expires_at, config_version, started_by) VALUES (?, ?, 'running', ?, ?, ?)`,
+			out.ID, now, out.LeaseExpiresAt, cfg.Version, startedBy); err != nil {
 			return err
 		}
 		_, err = tx.Exec(`INSERT INTO events(at, kind, actor, sweep_id, message) VALUES (?, 'sweep.started', 'hub', ?, '')`, now, out.ID)
