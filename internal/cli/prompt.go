@@ -50,7 +50,7 @@ func (p *termPrompter) Ask(label, def string, validate func(string) error) (stri
 	prompt := promptui.Prompt{
 		Label:     label + " " + promptNavHint,
 		Default:   def,
-		AllowEdit: true,
+		AllowEdit: false,
 		Stdin:     asReadCloser(p.stdin),
 		Stdout:    asWriteCloser(p.stdout),
 		Validate: func(s string) error {
@@ -81,9 +81,9 @@ func (p *termPrompter) Secret(label string) (string, error) {
 	}
 	ans, err := prompt.Run()
 	if err != nil {
-		return "", mapPromptErr(err)
+		return "", err
 	}
-	return finishAnswer(ans, "")
+	return strings.TrimSpace(ans), nil
 }
 
 func (p *termPrompter) Choose(label string, items []Choice, cursor int) (Choice, error) {
@@ -214,21 +214,32 @@ func readSelectKey(in *os.File) (rune, error) {
 	if b[0] != 0x1b {
 		return rune(b[0]), nil
 	}
-	n, err = in.Read(b[1:3])
-	if err != nil || n < 2 {
+	if !waitSelectByte(in) {
+		return 0x1b, nil
+	}
+	n, err = in.Read(b[1:2])
+	if err != nil || n < 1 {
 		return 0x1b, err
 	}
-	if b[1] == '[' || b[1] == 'O' {
-		switch b[2] {
-		case 'A':
-			return promptui.KeyPrev, nil
-		case 'B':
-			return promptui.KeyNext, nil
-		case 'C':
-			return promptui.KeyForward, nil
-		case 'D':
-			return promptui.KeyBackward, nil
-		}
+	if b[1] != '[' && b[1] != 'O' {
+		return 0x1b, nil
+	}
+	if !waitSelectByte(in) {
+		return 0x1b, nil
+	}
+	n, err = in.Read(b[2:3])
+	if err != nil || n < 1 {
+		return 0x1b, err
+	}
+	switch b[2] {
+	case 'A':
+		return promptui.KeyPrev, nil
+	case 'B':
+		return promptui.KeyNext, nil
+	case 'C':
+		return promptui.KeyForward, nil
+	case 'D':
+		return promptui.KeyBackward, nil
 	}
 	return 0x1b, nil
 }
@@ -347,7 +358,7 @@ func (s *scriptPrompter) Secret(label string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return finishAnswer(raw, "")
+	return strings.TrimSpace(raw), nil
 }
 
 func matchChoice(items []Choice, ans string) (int, bool) {

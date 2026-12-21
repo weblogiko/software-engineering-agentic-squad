@@ -90,7 +90,7 @@ const uninstallSteps = 4
 func (u *initUI) uninstallStep(n int, title string) {
 	u.say("")
 	u.say("── Step %d of %d: %s ──", n, uninstallSteps, title)
-	u.say("(type back to return to the previous step, or quit to stop)")
+	u.say("(b back · q quit)")
 	u.say("")
 }
 
@@ -102,8 +102,8 @@ func uninstallWizard(u *initUI, p config.Paths, userHome string, purgeFlag, keep
 	u.say("Some promises:")
 	u.say("  - Nothing is changed until you confirm at the end.")
 	u.say("  - Nothing on GitHub is touched. The board columns `squad init` added stay.")
-	u.say("  - Type back at any question to return to the previous step; your answers are kept.")
-	u.say("  - Type quit at any question to stop. Nothing is changed if you do (Ctrl-C works too).")
+	u.say("  - Press b to return to the previous step; your answers are kept.")
+	u.say("  - Press q to stop. Nothing is changed if you do (Ctrl-C works too).")
 
 	plan := uninstallPlan{schedule: true, binary: exe}
 	purgeErr := checkPurgeable(p, userHome)

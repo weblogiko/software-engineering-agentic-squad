@@ -23,7 +23,7 @@ const wizardSteps = 7
 func (u *initUI) step(n int, title string) {
 	u.say("")
 	u.say("── Step %d of %d: %s ──", n, wizardSteps, title)
-	u.say("(type back to return to the previous step, or quit to stop)")
+	u.say("(on a list, b goes back and q quits; on a typed question, type back or quit)")
 	u.say("")
 }
 
@@ -55,9 +55,9 @@ func runWizard(ctx context.Context, e *Env, u *initUI, f initFlags, st *initStat
 	u.say("  - Nothing is changed on this machine or on GitHub until you confirm at the end.")
 	u.say("  - Nothing is ever deleted, and the schedule that runs the Squad is installed last.")
 	u.say("  - You can run `squad init` again whenever you like; it changes only what differs.")
-	u.say("  - Press Enter to accept the answer shown in [brackets].")
-	u.say("  - Type back at any question to return to the previous step; your answers are kept.")
-	u.say("  - Type quit at any question to stop. Nothing is changed if you do (Ctrl-C works too).")
+	u.say("  - Press Enter to accept the suggested answer.")
+	u.say("  - On a list, press b to go back or q to quit. On a typed question, type back or quit.")
+	u.say("  - Ctrl-C also stops. Nothing is changed if you quit.")
 
 	steps := []func(f initFlags) error{
 		func(f initFlags) error { return wizPlatforms(ctx, e, u, f, st) },
@@ -155,19 +155,6 @@ func wizPlatforms(ctx context.Context, e *Env, u *initUI, f initFlags, st *initS
 		u.say("")
 		u.say("No AI tool is ready yet. The Squad needs one. Let's try again.")
 	}
-}
-
-// looksLikePath reports whether an answer is a path rather than
-// "skip", "path", or a bare command name.
-func looksLikePath(s string) bool {
-	s = strings.TrimSpace(s)
-	if len(s) >= 2 {
-		q := s[0]
-		if (q == '"' || q == '\'') && s[len(s)-1] == q {
-			s = strings.TrimSpace(s[1 : len(s)-1])
-		}
-	}
-	return s != "" && (strings.HasPrefix(s, "~") || strings.ContainsAny(s, `/\`))
 }
 
 // wizOnePlatform checks one platform, helping the user fix problems. It
@@ -320,7 +307,7 @@ func wizToken(ctx context.Context, e *Env, u *initUI, f initFlags, st *initState
 		u.say("")
 		raw, err := u.p.Secret("GitHub token (input is hidden) " + promptNavHint)
 		if err != nil {
-			return err
+			return mapPromptErr(err)
 		}
 		raw = strings.TrimSpace(raw)
 		if isQuit(raw) {

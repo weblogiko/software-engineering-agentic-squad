@@ -535,7 +535,7 @@ func TestWizardShowsBackAndQuitOnEveryScreenAndPrompt(t *testing.T) {
 		t.Fatalf("exit %d\n%s\n%s", code, w.out, w.errb)
 	}
 	out := w.out.String()
-	if n := strings.Count(out, "(type back to return to the previous step, or quit to stop)"); n != wizardSteps {
+	if n := strings.Count(out, "(on a list, b goes back and q quits; on a typed question, type back or quit)"); n != wizardSteps {
 		t.Fatalf("%d of %d step screens show the hint", n, wizardSteps)
 	}
 	for _, l := range strings.Split(out, "\n") {
