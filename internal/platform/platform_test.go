@@ -111,6 +111,22 @@ func TestGrokPathIsRequiredAndVersionIdentityIsChecked(t *testing.T) {
 	if find(c, "grok: CLI").Status != api.CheckOK || find(c, "grok: login").Status != api.CheckOK || find(c, "grok: sandbox strength") == nil {
 		t.Fatalf("%+v", c)
 	}
+	run, _ = fake(map[string]result{
+		"--version":            {out: "grok 2.0.21 (87734434fd21, public 1.0.112) [unified]\n"},
+		"status --format json": {out: `{"isAuthenticated":true}`},
+	})
+	c = Grok(ctx, run, "/Users/a/.local/bin/agent", nil)
+	if find(c, "grok: CLI").Status != api.CheckOK || find(c, "grok: login").Status != api.CheckOK {
+		t.Fatalf("2.0.21 was refused: %+v", c)
+	}
+	run, _ = fake(map[string]result{
+		"--version":            {out: "grok 2.0.30 (29e2cd0dffd3, public 1.0.121) [unified]\n"},
+		"status --format json": {out: `{"isAuthenticated":true}`},
+	})
+	c = Grok(ctx, run, "/Users/a/.local/bin/agent", nil)
+	if find(c, "grok: CLI").Status != api.CheckOK || find(c, "grok: login").Status != api.CheckOK {
+		t.Fatalf("2.0.30 was refused: %+v", c)
+	}
 	run, _ = fake(map[string]result{"--version": {out: "grok 2.0.13\n"}})
 	c = Grok(ctx, run, "/Users/a/.local/bin/agent", nil)
 	if find(c, "grok: CLI").Status != api.CheckFail || !strings.Contains(find(c, "grok: CLI").Detail, "2.0.13") || find(c, "grok: login") != nil {
@@ -159,10 +175,12 @@ func TestStrengthIsOnlyClaimedWhereVerified(t *testing.T) {
 	if s, _ := Strength("claude", "darwin"); s != Strong {
 		t.Fatal("claude on darwin")
 	}
-	if s, note := Strength("grok", "darwin"); s != Unknown || !strings.Contains(note, "not verified") {
-		t.Fatalf("grok sandbox is not verified: %s %q", s, note)
+	for _, goos := range []string{"darwin", "linux"} {
+		if s, note := Strength("grok", goos); s != None || !strings.Contains(note, "auto-review") {
+			t.Fatalf("grok on %s: %s %q", goos, s, note)
+		}
 	}
-	for _, k := range []string{"claude", "grok"} {
+	for _, k := range []string{"claude"} {
 		if s, note := Strength(k, "linux"); s != Unknown || !strings.Contains(note, "deferred") {
 			t.Errorf("%s on linux must be unverified, got %s %q", k, s, note)
 		}

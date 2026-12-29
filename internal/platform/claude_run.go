@@ -218,10 +218,16 @@ type RunResult struct {
 	Denials        int // tool calls the permission mode refused
 	LogPath        string
 	LogTruncated   bool
-	// stdoutBytes is how much this attempt wrote to stdout. A sandbox retry
-	// is only safe when it is zero: any output means the agent may already
-	// have acted. It is not part of the Hub finish request.
+	// stdoutBytes is how much this attempt wrote to stdout. It is not part
+	// of the Hub finish request.
 	stdoutBytes int
+	// stderrText is the start of the CLI's stderr, before the stored error
+	// keeps only the first 60 characters. A Grok schema retry reads it,
+	// because a startup progress line can hide the refusal.
+	stderrText string
+	// agentActed is true when stdout has a line from the model or a tool.
+	// A system init and the echoed user prompt are not the agent acting.
+	agentActed bool
 }
 
 // Finish builds the Hub's finish request.
@@ -365,6 +371,9 @@ func follow(ctx context.Context, label, exe, dir string, args, env []string, log
 		} else {
 			res.LogTruncated = true
 		}
+		if !streamPreamble(line) {
+			res.agentActed = true
+		}
 		if bytes.Contains(line, []byte(`"type":"result"`)) {
 			var rl resultLine
 			if json.Unmarshal(line, &rl) == nil && rl.Type == "result" {
@@ -385,6 +394,7 @@ func follow(ctx context.Context, label, exe, dir string, args, env []string, log
 		_, _ = io.Copy(io.Discard, out)
 	}
 	waitErr := cmd.Wait()
+	res.stderrText = stderr.String()
 	var ee *exec.ExitError
 	if errors.As(waitErr, &ee) {
 		res.ExitCode = ee.ExitCode()
@@ -446,6 +456,23 @@ func (r *resultLine) tokens() (in, out, cache int64) {
 		cache = u.CacheReadCamel + u.CacheWriteCamel
 	}
 	return in, out, cache
+}
+
+// streamPreamble reports a CLI envelope written before the model acts.
+// Grok prints a system init and the user prompt, then may refuse
+// --json-schema without the model having run. Any other line, including
+// one that is not JSON, counts as the agent having acted.
+func streamPreamble(line []byte) bool {
+	if len(bytes.TrimSpace(line)) == 0 {
+		return true
+	}
+	var head struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(line, &head) != nil || head.Type == "" {
+		return false
+	}
+	return head.Type == "system" || head.Type == "user"
 }
 
 func firstNonEmpty(s ...string) string {

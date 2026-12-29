@@ -70,6 +70,8 @@ func Strength(kind, goos string) (strength, note string) {
 	switch {
 	case goos == "darwin" && kind == "claude":
 		return Strong, "macOS Seatbelt; --restricted plus sandbox settings with a deny-read list (verified in the M1a spike)"
+	case kind == "grok":
+		return None, "no kernel sandbox; auto-review checks a tool call before it runs, and deny rules block the squad home and ~/.ssh"
 	default:
 		return Unknown, "not verified on " + goos + "; Linux and Raspberry Pi testing is deferred"
 	}
@@ -173,7 +175,7 @@ func Grok(ctx context.Context, run Exec, path string, env []string) []api.Check 
 	}
 	if !supportedGrok(v) {
 		return []api.Check{{Name: "grok: CLI", Status: api.CheckFail,
-			Detail: clean(fmt.Sprintf("no implementation for CLI %s; the known version is 2.0.15", v))}}
+			Detail: clean(fmt.Sprintf("no implementation for CLI %s; known versions are %s", v, grokVersionList))}}
 	}
 	checks := []api.Check{{Name: "grok: CLI", Status: api.CheckOK, Detail: version}}
 	out, _, err = run(ctx, path, []string{"status", "--format", "json"}, env)

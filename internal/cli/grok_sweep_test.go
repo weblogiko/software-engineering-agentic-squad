@@ -69,7 +69,7 @@ func TestSweepRunsThePMThroughTheAgentCommandWhenOnlyGrokIsEnabled(t *testing.T)
 		t.Fatal(err)
 	}
 	text := string(argv)
-	if !strings.HasPrefix(text, "-p\n") || !strings.Contains(text, "--permission-mode\ndontAsk\n") || !strings.Contains(text, "--sandbox\n") || !strings.Contains(text, "product manager") {
+	if !strings.HasPrefix(text, "-p\n") || !strings.Contains(text, "--permission-mode\nauto\n") || strings.Contains(text, "--sandbox\n") || !strings.Contains(text, "product manager") {
 		t.Fatalf("agent argv:\n%s", text)
 	}
 	if strings.Contains(text, "--yolo") || strings.Contains(text, "bypassPermissions") {
