@@ -207,7 +207,7 @@ func TestInitFreshMachine(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 	host, _, err := config.Load(w.paths.ConfigFile)
-	if err != nil || !host.Platforms["claude"].Enabled || host.Schedule.IntervalMinutes != 30 {
+	if err != nil || !host.Platforms["claude"].Enabled || host.Schedule.IntervalMinutes != 30 || host.RunTimeoutMinutes != config.DefaultRunTimeoutMinutes {
 		t.Fatalf("host config: %+v %v", host, err)
 	}
 	if _, err := os.Stat(w.paths.HubRunnerSecretFile); err != nil {
@@ -354,6 +354,25 @@ func TestInitAcceptsAnAcknowledgedUnverifiableRepo(t *testing.T) {
 	}
 }
 
+func TestInitRunTimeoutFlag(t *testing.T) {
+	w := newInitWorld(t)
+	args := append(append([]string{}, baseArgs...), "--run-timeout", "90m")
+	if code := w.init(initToken+"\n", args...); code != 0 {
+		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
+	}
+	host, _, err := config.Load(w.paths.ConfigFile)
+	if err != nil || host.RunTimeoutMinutes != 90 {
+		t.Fatalf("%+v %v", host, err)
+	}
+	if code := w.init("", "--non-interactive", "--run-timeout", "6h"); code != 0 {
+		t.Fatalf("update: %d\n%s\n%s", code, w.out, w.errb)
+	}
+	host, _, err = config.Load(w.paths.ConfigFile)
+	if err != nil || host.RunTimeoutMinutes != 6*60 {
+		t.Fatalf("updated %+v %v", host, err)
+	}
+}
+
 func TestInitUsageErrors(t *testing.T) {
 	w := newInitWorld(t)
 	args := []string{"--non-interactive", "--platforms", "claude", "--board", "acme/1"}
@@ -366,6 +385,7 @@ func TestInitUsageErrors(t *testing.T) {
 		"bad platform":  {"--platforms", "gemini", "--board", "acme/1", "--non-interactive"},
 		"two platforms": {"--platforms", "claude,grok", "--board", "acme/1", "--non-interactive"},
 		"bad interval":  {"--interval", "1", "--board", "acme/1", "--non-interactive"},
+		"bad timeout":   {"--run-timeout", "30s", "--board", "acme/1", "--non-interactive"},
 		"extra arg":     {"extra"},
 		"no terminal":   {"--board", "acme/1"},
 		"dry run":       {"--dry-run"},

@@ -96,6 +96,14 @@ func TestDefaultsAndValidate(t *testing.T) {
 	if c.Schedule.IntervalMinutes != 30 {
 		t.Fatal("default interval must be 30 (decision 28)")
 	}
+	if c.RunTimeoutMinutes != DefaultRunTimeoutMinutes || c.RunTimeout().Minutes() != float64(DefaultRunTimeoutMinutes) {
+		t.Fatalf("default run timeout: %d %s", c.RunTimeoutMinutes, c.RunTimeout())
+	}
+	c.RunTimeoutMinutes = 0
+	if c.Validate() == nil {
+		t.Fatal("a run timeout of 0 must fail")
+	}
+	c.RunTimeoutMinutes = DefaultRunTimeoutMinutes
 	c.Schedule.IntervalMinutes = 1
 	if c.Validate() == nil {
 		t.Fatal("interval below the floor of 2 must fail")
@@ -139,6 +147,8 @@ func TestLoadRejectsUnknownFieldsAndBadValues(t *testing.T) {
 		"lan runner":   `{"hub":{"ui_listen":"auto","runner_listen":"192.168.1.2:8444"}}`,
 		"bad json":     `{`,
 		"too frequent": `{"schedule":{"interval_minutes":1}}`,
+		"zero timeout": `{"run_timeout_minutes":0}`,
+		"long timeout": `{"run_timeout_minutes":1441}`,
 	}
 	for name, body := range cases {
 		p := filepath.Join(dir, strings.ReplaceAll(name, " ", "_")+".json")
@@ -151,8 +161,29 @@ func TestLoadRejectsUnknownFieldsAndBadValues(t *testing.T) {
 	p := filepath.Join(dir, "partial.json")
 	_ = os.WriteFile(p, []byte(`{"schedule":{"interval_minutes":5}}`), 0o600)
 	cfg, _, err := Load(p)
-	if err != nil || cfg.Hub.RunnerListen != "127.0.0.1:8444" || cfg.Schedule.IntervalMinutes != 5 {
+	if err != nil || cfg.Hub.RunnerListen != "127.0.0.1:8444" || cfg.Schedule.IntervalMinutes != 5 || cfg.RunTimeoutMinutes != DefaultRunTimeoutMinutes {
 		t.Fatalf("partial: %v %v", cfg, err)
+	}
+}
+
+func TestParseRunTimeout(t *testing.T) {
+	ok := map[string]int{
+		"360": 360, "6h": 360, "90m": 90, "1h30m": 90, "1.5h": 90,
+		"24h": 24 * 60, "1m": 1, "45": 45, " 6h ": 360, "1h30m0s": 90,
+	}
+	for in, want := range ok {
+		got, err := ParseRunTimeout(in)
+		if err != nil || got != want {
+			t.Errorf("%q: got %d, %v", in, got, err)
+		}
+	}
+	if FormatRunTimeout(360) != "6h" || FormatRunTimeout(90) != "1h30m" || FormatRunTimeout(45) != "45m" || FormatRunTimeout(60) != "1h" {
+		t.Fatalf("%s %s %s %s", FormatRunTimeout(360), FormatRunTimeout(90), FormatRunTimeout(45), FormatRunTimeout(60))
+	}
+	for _, bad := range []string{"", "0", "30s", "25h", "nope", "-1h", "1h30", "1441", "0m"} {
+		if _, err := ParseRunTimeout(bad); err == nil {
+			t.Errorf("%q should fail", bad)
+		}
 	}
 }
 

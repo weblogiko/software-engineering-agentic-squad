@@ -85,7 +85,7 @@ func commands() map[string]command {
 		"status":    {summary: "show the last Sweep, the schedule, and Needs Human", usage: "squad status", run: runStatus},
 		"hub":       {summary: "run the Hub (UI and Runner API)", usage: "squad hub serve", run: runHub},
 		"user":      {summary: "manage Hub users (add, passwd, remove, list)", usage: "squad user add|passwd|remove|list <name>", run: runUser},
-		"config":    {summary: "show or switch the AI platform on this machine", usage: "squad config platform [claude|grok] [--path absolute-path]", run: runConfig},
+		"config":    {summary: "show or change host settings (AI platform, agent run timeout)", usage: "squad config platform [claude|grok] [--path absolute-path]\n       squad config timeout [duration]", run: runConfig},
 		"uninstall": {summary: "remove the schedule and binary (--purge: and the data)", usage: "squad uninstall [--purge] [--keep-binary] [--yes]", run: runUninstall},
 		"version":   {summary: "print the version", usage: "squad version", run: runVersion},
 	}

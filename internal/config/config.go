@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // Config is the host-only settings file. Operator-editable settings (agents,
@@ -22,6 +24,9 @@ type Config struct {
 	// Risk holds acknowledgements that weaken a safety control, so they can
 	// only be given on the host, never from the Hub (ADR 0002).
 	Risk RiskConfig `json:"risk"`
+	// RunTimeoutMinutes is how long one Agent Run may last. It bounds a
+	// process the Runner starts, so it stays in the host file (ADR 0003).
+	RunTimeoutMinutes int `json:"run_timeout_minutes"`
 }
 
 // PlatformConfig configures one AI platform.
@@ -85,13 +90,65 @@ func (c Config) IsAcknowledged(repo string) bool {
 // MinIntervalMinutes is the schedule floor (decision 28).
 const MinIntervalMinutes = 2
 
+// How long one Agent Run may last. The default is 6 hours. A missing field
+// in an existing host file keeps that default.
+const (
+	MinRunTimeoutMinutes     = 1
+	MaxRunTimeoutMinutes     = 24 * 60
+	DefaultRunTimeoutMinutes = 6 * 60
+)
+
 // Default returns the default configuration (decision 28: 30 minutes).
 func Default() Config {
 	return Config{
-		Hub:       HubConfig{UIListen: AutoUIListen, RunnerListen: "127.0.0.1:8444"},
-		Schedule:  ScheduleConfig{IntervalMinutes: 30},
-		Platforms: map[string]PlatformConfig{},
+		Hub:               HubConfig{UIListen: AutoUIListen, RunnerListen: "127.0.0.1:8444"},
+		Schedule:          ScheduleConfig{IntervalMinutes: 30},
+		Platforms:         map[string]PlatformConfig{},
+		RunTimeoutMinutes: DefaultRunTimeoutMinutes,
 	}
+}
+
+// RunTimeout is how long one Agent Run may last.
+func (c Config) RunTimeout() time.Duration {
+	return time.Duration(c.RunTimeoutMinutes) * time.Minute
+}
+
+// FormatRunTimeout renders minutes as 6h, 45m, or 1h30m.
+func FormatRunTimeout(minutes int) string {
+	if minutes <= 0 {
+		return "0m"
+	}
+	h, m := minutes/60, minutes%60
+	switch {
+	case h == 0:
+		return fmt.Sprintf("%dm", m)
+	case m == 0:
+		return fmt.Sprintf("%dh", h)
+	default:
+		return fmt.Sprintf("%dh%dm", h, m)
+	}
+}
+
+// ParseRunTimeout accepts whole minutes ("360") or a duration of whole
+// minutes ("6h", "90m", "1h30m"). A fraction of a minute is refused.
+func ParseRunTimeout(s string) (int, error) {
+	s = strings.TrimSpace(s)
+	var mins int
+	ok := false
+	if n, err := strconv.Atoi(s); err == nil {
+		mins, ok = n, true
+	} else if d, err := time.ParseDuration(s); err == nil && d%time.Minute == 0 {
+		whole := d / time.Minute
+		mins = int(whole)
+		ok = time.Duration(mins) == whole
+	}
+	if !ok || mins < MinRunTimeoutMinutes || mins > MaxRunTimeoutMinutes {
+		if ok {
+			return 0, fmt.Errorf("a run timeout must be from %s to %s", FormatRunTimeout(MinRunTimeoutMinutes), FormatRunTimeout(MaxRunTimeoutMinutes))
+		}
+		return 0, errors.New("a run timeout looks like 6h, 90m, 1h30m, or a whole number of minutes")
+	}
+	return mins, nil
 }
 
 // Validate checks every field.
@@ -126,6 +183,9 @@ func (c Config) Validate() error {
 	}
 	if c.Schedule.IntervalMinutes < MinIntervalMinutes {
 		return fmt.Errorf("schedule.interval_minutes %d is below the floor of %d", c.Schedule.IntervalMinutes, MinIntervalMinutes)
+	}
+	if c.RunTimeoutMinutes < MinRunTimeoutMinutes || c.RunTimeoutMinutes > MaxRunTimeoutMinutes {
+		return fmt.Errorf("run_timeout_minutes %d is outside %d..%d", c.RunTimeoutMinutes, MinRunTimeoutMinutes, MaxRunTimeoutMinutes)
 	}
 	return nil
 }

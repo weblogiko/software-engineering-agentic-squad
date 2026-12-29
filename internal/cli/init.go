@@ -40,6 +40,7 @@ type initFlags struct {
 	reposSet       bool
 	agents         string
 	interval       int
+	runTimeout     string
 	ackUnprotected string
 	tokenStdin     bool
 	replaceToken   bool
@@ -146,6 +147,7 @@ func runInit(ctx context.Context, e *Env, args []string) error {
 	fs.StringVar(&f.repos, "repos", "", "monitored repos, comma separated owner/name[:stack]")
 	fs.StringVar(&f.agents, "agents", "", "Agents to enable, comma separated (empty keeps the current list)")
 	fs.IntVar(&f.interval, "interval", 0, "minutes between Sweeps (default 30, minimum 2)")
+	fs.StringVar(&f.runTimeout, "run-timeout", "", "how long one agent may run (default 6h; 90m, 1h30m, or whole minutes)")
 	fs.StringVar(&f.ackUnprotected, "ack-unprotected", "", "repos whose branch protection cannot be verified but you accept anyway")
 	fs.BoolVar(&f.tokenStdin, "token-stdin", false, "read the GitHub token from the first line of stdin")
 	fs.BoolVar(&f.replaceToken, "replace-token", false, "ask for a new GitHub token even if one is stored")
@@ -154,6 +156,11 @@ func runInit(ctx context.Context, e *Env, args []string) error {
 	}
 	if fs.NArg() != 0 {
 		return usageErr("takes no arguments")
+	}
+	if f.runTimeout != "" {
+		if _, err := config.ParseRunTimeout(f.runTimeout); err != nil {
+			return usageErr("--run-timeout: %v", err)
+		}
 	}
 	fs.Visit(func(fl *flag.Flag) {
 		if fl.Name == "repos" {
@@ -352,6 +359,13 @@ func checkFromFlags(ctx context.Context, e *Env, u *initUI, f initFlags, st *ini
 	h := &st.newHost
 	if f.interval != 0 {
 		h.Schedule.IntervalMinutes = f.interval
+	}
+	if f.runTimeout != "" {
+		n, err := config.ParseRunTimeout(f.runTimeout)
+		if err != nil {
+			return usageErr("--run-timeout: %v", err)
+		}
+		h.RunTimeoutMinutes = n
 	}
 	if f.platforms != "" {
 		names := splitList(f.platforms)
