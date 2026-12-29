@@ -42,8 +42,16 @@ func supportedClaude(v cliVersion) bool {
 	}
 }
 
+// grokVersionList is the launcher builds whose flags this package has checked.
+const grokVersionList = "2.0.15, 2.0.21 and 2.0.30"
+
 func supportedGrok(v cliVersion) bool {
-	return v.String() == "2.0.15"
+	switch v.String() {
+	case "2.0.15", "2.0.21", "2.0.30":
+		return true
+	default:
+		return false
+	}
 }
 
 // execVersion runs `exe --version` and returns its first stdout line.

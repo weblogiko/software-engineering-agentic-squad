@@ -15,3 +15,20 @@ Branch protection and scoped tokens (ADR 0002) do not stop a prompt-injected Tic
 - Claude Code 2.1.337 is launched with `--restricted`. That is the strong macOS setup from the M1a spike.
 - Claude Code 2.1.233 rejects `--restricted`. The run still passes the sandbox deny-read settings and does not pass `--add-dir`. File tools stay in the working directory. Pre-flight reports that build as partial on macOS.
 - Grok 2.0.15 is the launcher implementation. Cursor-managed inference rejects `--json-schema`; the run retries once without that flag. Another Grok version fails pre-flight.
+
+## Amendment (Grok 2.0.21, 2026-12-13)
+
+- Grok 2.0.21 uses the same command line as 2.0.15. Checked on this machine (`grok 2.0.21 (87734434fd21, public 1.0.112)`): `--json-schema`, `--no-auto-update`, `--sandbox`, the permission and tool flags, and `status --format json` (`isAuthenticated`) are still accepted. The schema retry is unchanged. Another Grok version fails pre-flight.
+
+## Amendment (Grok sandbox removed, 2026-12-13)
+
+- Grok runs do not pass `--sandbox`. This machine's kernel has no Landlock, and Grok 2.0.21 refuses every profile except `devbox`, which does not enforce a deny list.
+- `--permission-mode auto` checks a tool call before it runs. Shell prefixes are not passed as `--allow`, so a command is not pre-approved. A headless run refuses a call the check will not allow. Deny rules still block Read, Edit, Write and Grep of the squad home and `~/.ssh`. Pre-flight reports Grok sandbox strength as none.
+
+## Amendment (Grok schema retry, 2026-12-13)
+
+- Cursor-managed inference still rejects `--json-schema`. Grok 2.0.21 prints `grok: still waiting for Grok's background service to start` on stderr before that refusal, and it echoes a system init and the user prompt on stdout before it exits. The retry reads the full stderr and treats that echo as not the model acting. A model or tool line means the attempt is not retried.
+
+## Amendment (Grok 2.0.30, 2026-12-29)
+
+- Grok 2.0.30 uses the same command line as 2.0.15 and 2.0.21. Checked on this machine (`grok 2.0.30 (29e2cd0dffd3, public 1.0.121)`): `--json-schema`, `--permission-mode auto`, the tool flags, and `status --format json` (`isAuthenticated`) are still accepted. `--no-auto-update` is still accepted even though `--help` no longer lists it. Cursor-managed inference still rejects `--json-schema` after the same startup progress line and the echoed system init and user prompt. Another Grok version fails pre-flight.

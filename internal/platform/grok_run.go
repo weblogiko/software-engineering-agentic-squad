@@ -2,14 +2,11 @@ package platform
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -18,11 +15,13 @@ import (
 )
 
 // GrokRun is one headless run of the agent command (the Grok launcher).
-// The prompt is one argument, never a shell. Tools are an allowlist, permission
-// mode is dontAsk, and a sandbox profile written for this run denies the
-// squad home and ~/.ssh. Grok has no spend-cap flag; the Run's timeout and
-// the Hub's daily budget are the limits. Every field is host-controlled
-// except Prompt.
+// The prompt is one argument, never a shell. Tools are an allowlist.
+// Permission mode is auto, so a tool call that is not already allowed or
+// denied is checked before it runs. A headless run refuses a call that
+// check will not allow. Deny rules block the squad home and ~/.ssh for
+// Read, Edit, Write and Grep. There is no --sandbox profile.
+// Grok has no spend-cap flag; the Run's timeout and the Hub's daily budget
+// are the limits. Every field is host-controlled except Prompt.
 type GrokRun struct {
 	Exe    string // absolute path of the agent command
 	Dir    string // the Run's working directory; must be outside DenyRead
@@ -117,8 +116,9 @@ func grokToolName(name string) (string, error) {
 }
 
 // grokAllow maps one Claude allowed-tool entry to a --allow rule. Glob has
-// no permission prefix; it is a read-only tool and needs no rule. The bool
-// is false when the entry is intentionally dropped.
+// no permission prefix; it is a read-only tool and needs no rule. A Bash
+// prefix is not pre-approved: permission mode auto checks that command
+// before it runs. The bool is false when the entry is intentionally dropped.
 func grokAllow(a string) (string, bool, error) {
 	if a == "" || strings.ContainsAny(a, ",\r\n\x00") {
 		return "", false, fmt.Errorf("grok run: bad allowed-tool entry %q", a)
@@ -130,20 +130,18 @@ func grokAllow(a string) (string, bool, error) {
 		return "", false, nil
 	}
 	if strings.HasPrefix(a, "Bash(") && strings.HasSuffix(a, ")") && len(a) > len("Bash()") {
-		return a, true, nil
+		return "", false, nil
 	}
 	return "", false, fmt.Errorf("grok run: bad allowed-tool entry %q", a)
 }
 
-// Args is the grok 2.0.15 command line, without the executable. profile is
-// the sandbox profile name, usually one installSandbox just wrote. Run reads
-// `agent --version` and calls this only for that version.
-func (r GrokRun) Args(profile string) ([]string, error) {
+// Args is the command line for grok 2.0.15, 2.0.21 and 2.0.30, without the
+// executable. Those builds accept the same flags. Run reads `agent --version`
+// and calls this only for those versions. Shell commands are not passed as
+// --allow; --permission-mode auto checks each one before it runs.
+func (r GrokRun) Args() ([]string, error) {
 	if err := r.validate(); err != nil {
 		return nil, err
-	}
-	if profile == "" || strings.ContainsAny(profile, " \t\r\n\x00") || strings.HasPrefix(profile, "-") {
-		return nil, fmt.Errorf("grok run: bad sandbox profile %q", profile)
 	}
 	tools := make([]string, len(r.Tools))
 	for i, t := range r.Tools {
@@ -156,14 +154,13 @@ func (r GrokRun) Args(profile string) ([]string, error) {
 	args := []string{
 		"-p", r.Prompt,
 		"--output-format", "stream-json",
-		"--permission-mode", "dontAsk",
+		"--permission-mode", "auto",
 		"--no-auto-update",
 		"--no-memory",
 		"--no-plan",
 		"--no-subagents",
 		"--disable-web-search",
 		"--verbatim",
-		"--sandbox", profile,
 		"--cwd", filepath.Clean(r.Dir),
 		"--tools", strings.Join(tools, ","),
 	}
@@ -227,10 +224,8 @@ func envValue(env []string, key string) string {
 	return ""
 }
 
-// Run launches the agent command. It writes a sandbox profile into the
-// worktree for this run and removes that file before returning, so a later
-// commit does not pick it up. A Run that fails, times out or is cancelled
-// still returns a result; an error means it could not start.
+// Run launches the agent command. A Run that fails, times out or is
+// cancelled still returns a result; an error means it could not start.
 func (r GrokRun) Run(ctx context.Context) (RunResult, error) {
 	if err := r.validate(); err != nil {
 		return RunResult{}, err
@@ -251,28 +246,20 @@ func (r GrokRun) Run(ctx context.Context) (RunResult, error) {
 	case supportedGrok(v):
 		return r.runGrok2015(ctx, started)
 	default:
-		return RunResult{}, fmt.Errorf("grok run: no implementation for CLI %s; the known version is 2.0.15", v)
+		return RunResult{}, fmt.Errorf("grok run: no implementation for CLI %s; known versions are %s", v, grokVersionList)
 	}
 }
 
-// runGrok2015 launches grok 2.0.15. That build accepts --json-schema, and
-// Cursor-managed inference rejects it before the agent starts. The retry
-// drops the flag, puts the schema in the prompt, and reads the JSON object
-// from the reply.
+// runGrok2015 launches grok 2.0.15, 2.0.21 and 2.0.30. Those builds accept
+// --json-schema, and Cursor-managed inference rejects it before the agent
+// starts. The retry drops the flag, puts the schema in the prompt, and reads
+// the JSON object from the reply.
 func (r GrokRun) runGrok2015(ctx context.Context, started time.Time) (RunResult, error) {
 	if err := r.validate(); err != nil {
 		return RunResult{}, err
 	}
-	profile, cleanup, err := r.installSandbox()
-	if err != nil {
-		return RunResult{}, err
-	}
-	if cleanup != nil {
-		defer cleanup()
-	}
 	omitSchema := false
 	appendLog := false
-	sandboxRetried := false
 	schemaRetried := false
 	prior := followLog{}
 	var res RunResult
@@ -286,7 +273,7 @@ func (r GrokRun) runGrok2015(ctx context.Context, started time.Time) (RunResult,
 			}
 			run.Prompt = prompt
 		}
-		args, err := run.Args(profile)
+		args, err := run.Args()
 		if err != nil {
 			if appendLog {
 				return res, err
@@ -313,22 +300,10 @@ func (r GrokRun) runGrok2015(ctx context.Context, started time.Time) (RunResult,
 			prior.truncated = true
 		}
 		switch {
-		case !sandboxRetried && r.canFallbackSandbox(res):
-			// A custom profile with a deny list refuses to start when the
-			// kernel cannot enforce it (Landlock missing on Linux, bubblewrap
-			// missing for the deny mounts). A built-in profile warns and
-			// continues. Retry once with workspace so a read-only Run is not
-			// dead on that machine. The --deny permission rules are still
-			// passed. The first warning is written into the transcript.
-			sandboxRetried = true
-			profile = "workspace"
-			if err := appendFallbackNote(res.LogPath, "sandbox fallback", res.Error, &prior); err != nil {
-				return res, nil
-			}
-			appendLog = true
 		case !schemaRetried && r.canFallbackSchema(res):
-			// Cursor-managed inference rejects --json-schema before the agent
-			// starts. Retry once without that flag. The schema is in the
+			// Cursor-managed inference rejects --json-schema before the model
+			// acts. A startup progress line and the echoed prompt can come
+			// first. Retry once without that flag. The schema is in the
 			// prompt, and the JSON object is read from the reply.
 			if _, ok := r.schemaPrompt(); !ok {
 				return res, nil
@@ -345,43 +320,22 @@ func (r GrokRun) runGrok2015(ctx context.Context, started time.Time) (RunResult,
 	}
 }
 
-// canFallbackSandbox is the startup refusal that a built-in profile can
-// survive. It is not a retry after the agent has acted, and it is not a
-// retry for a run that can execute shell commands: workspace drops the
-// kernel deny list, and the --deny rules do not cover Shell, so go test
-// could read the protected paths.
-func (r GrokRun) canFallbackSandbox(res RunResult) bool {
-	return sandboxRefused(res) && res.stdoutBytes == 0 && !r.allowsShell()
-}
-
 // canFallbackSchema is the startup refusal from Cursor-managed inference.
-// The agent has not acted: stdout is still empty. A later attempt drops
-// --json-schema only, not the sandbox or the tool allowlist.
+// The model has not acted. A later attempt drops --json-schema only, not
+// the tool allowlist.
 func (r GrokRun) canFallbackSchema(res RunResult) bool {
 	return r.Schema != "" && !r.omitSchema && schemaRefused(res)
 }
 
-// schemaRefused reports the CLI stopped before a result because
-// --json-schema does not apply to Cursor-managed inference. The stored
-// error keeps only the first 60 characters of stderr.
+// schemaRefused reports the CLI stopped before the model acted because
+// --json-schema does not apply to Cursor-managed inference. Grok 2.0.21
+// and 2.0.30 write a startup progress line before that refusal, and they
+// echo a system init and the user prompt first. The stored error keeps only
+// the first 60 characters of stderr, so the progress line hides the refusal
+// there. The check reads the full stderr and ignores that echo.
 func schemaRefused(res RunResult) bool {
-	return res.Status == api.RunFailed && res.stdoutBytes == 0 &&
-		strings.Contains(res.Error, "outputSchema") && strings.Contains(res.Error, "Cursor")
-}
-
-// allowsShell reports a tool list or allow rule that can run a shell command.
-func (r GrokRun) allowsShell() bool {
-	for _, t := range r.Tools {
-		if t == "Bash" {
-			return true
-		}
-	}
-	for _, a := range r.Allowed {
-		if strings.HasPrefix(a, "Bash(") {
-			return true
-		}
-	}
-	return false
+	return res.Status == api.RunFailed && !res.agentActed &&
+		strings.Contains(res.stderrText, "outputSchema") && strings.Contains(res.stderrText, "Cursor")
 }
 
 // appendFallbackNote records why an attempt was skipped. A note that would
@@ -492,135 +446,4 @@ func scanObject(s string) json.RawMessage {
 		}
 	}
 	return nil
-}
-
-// sandboxRefused reports the CLI stopped before a result because the
-// requested sandbox could not be applied.
-func sandboxRefused(res RunResult) bool {
-	return res.Status == api.RunFailed && strings.Contains(res.Error, "sandbox could not be applied")
-}
-
-// installSandbox writes this run's sandbox profile into the worktree and
-// returns its name. A repository file is not a profile we will run: the
-// built-in workspace profile can read the whole host, and a project file can
-// replace a custom name. An existing regular file is kept, our profile is
-// appended for the run, and the original bytes are restored before return.
-// A symlink is refused so the write cannot land outside the worktree.
-func (r GrokRun) installSandbox() (profile string, cleanup func(), err error) {
-	dir := filepath.Join(filepath.Clean(r.Dir), ".grok")
-	path := filepath.Join(dir, "sandbox.toml")
-	if err := refuseSymlink(dir); err != nil {
-		return "", nil, err
-	}
-	if err := refuseSymlink(path); err != nil {
-		return "", nil, err
-	}
-	var id [4]byte
-	if _, err := rand.Read(id[:]); err != nil {
-		return "", nil, fmt.Errorf("grok run: sandbox profile: %w", err)
-	}
-	name := "squad" + hex.EncodeToString(id[:])
-	body := []byte(sandboxTOML(name, r.protectedPaths()))
-
-	fi, err := os.Lstat(path)
-	if err != nil && !os.IsNotExist(err) {
-		return "", nil, fmt.Errorf("grok run: sandbox profile: %w", err)
-	}
-	if err == nil {
-		if !fi.Mode().IsRegular() {
-			return "", nil, fmt.Errorf("grok run: %s is not a regular file", path)
-		}
-		original, err := os.ReadFile(path)
-		if err != nil {
-			return "", nil, fmt.Errorf("grok run: sandbox profile: %w", err)
-		}
-		merged := append([]byte{}, original...)
-		if len(merged) > 0 && merged[len(merged)-1] != '\n' {
-			merged = append(merged, '\n')
-		}
-		merged = append(merged, body...)
-		if err := os.WriteFile(path, merged, 0o600); err != nil {
-			return "", nil, fmt.Errorf("grok run: sandbox profile: %w", err)
-		}
-		if err := sandboxStaysInWorktree(r.Dir, path); err != nil {
-			_ = os.WriteFile(path, original, fi.Mode().Perm())
-			return "", nil, err
-		}
-		return name, func() { _ = os.WriteFile(path, original, fi.Mode().Perm()) }, nil
-	}
-
-	dirInfo, dirErr := os.Lstat(dir)
-	createdDir := os.IsNotExist(dirErr)
-	if dirErr != nil && !createdDir {
-		return "", nil, fmt.Errorf("grok run: sandbox profile: %w", dirErr)
-	}
-	if dirErr == nil && !dirInfo.IsDir() {
-		return "", nil, fmt.Errorf("grok run: %s is not a directory", dir)
-	}
-	if createdDir {
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			return "", nil, fmt.Errorf("grok run: sandbox profile: %w", err)
-		}
-	}
-	if err := os.WriteFile(path, body, 0o600); err != nil {
-		if createdDir {
-			_ = os.Remove(dir)
-		}
-		return "", nil, fmt.Errorf("grok run: sandbox profile: %w", err)
-	}
-	if err := sandboxStaysInWorktree(r.Dir, path); err != nil {
-		_ = os.Remove(path)
-		if createdDir {
-			_ = os.Remove(dir)
-		}
-		return "", nil, err
-	}
-	return name, func() {
-		_ = os.Remove(path)
-		if createdDir {
-			_ = os.Remove(dir)
-		}
-	}, nil
-}
-
-func refuseSymlink(path string) error {
-	fi, err := os.Lstat(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("grok run: sandbox profile: %w", err)
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("grok run: %s is a symlink; refusing to write a sandbox profile through it", path)
-	}
-	return nil
-}
-
-func sandboxStaysInWorktree(work, path string) error {
-	root, err := filepath.EvalSymlinks(work)
-	if err != nil {
-		return fmt.Errorf("grok run: sandbox profile: %w", err)
-	}
-	got, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return fmt.Errorf("grok run: sandbox profile: %w", err)
-	}
-	rel, err := filepath.Rel(root, got)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("grok run: sandbox profile %s is outside the worktree", path)
-	}
-	return nil
-}
-
-func sandboxTOML(name string, deny []string) string {
-	var b strings.Builder
-	b.WriteString("[profiles." + name + "]\n")
-	b.WriteString("extends = \"workspace\"\n")
-	b.WriteString("deny = [\n")
-	for _, p := range deny {
-		b.WriteString("  " + strconv.Quote(p) + ",\n")
-	}
-	b.WriteString("]\n")
-	return b.String()
 }

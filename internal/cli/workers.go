@@ -22,15 +22,11 @@ const (
 	runTimeout   = 30 * time.Minute
 )
 
-// stackTools are the commands an Implementation Agent may run without asking,
-// by repo stack. Everything else in Bash is denied, but this is NOT a security
-// boundary: go test, build and vet run code the Agent wrote (a _test.go, a
-// -vettool), so granting them is granting arbitrary code execution inside the
-// sandbox. What that code can read or leak is limited only by the sandbox's
-// read denylist (the squad home and ~/.ssh), and anything it copies into the
-// worktree is committed and pushed. See ADR 0006: the read boundary needs to
-// become an allowlist, or Bash an explicit per-repo opt-in, before this is
-// enabled against a repo with secrets on the host.
+// stackTools are the commands an Implementation Agent may run, by repo stack.
+// Claude pre-approves these prefixes. Grok does not: --permission-mode auto
+// checks each shell command before it runs. go test, build and vet still run
+// code the Agent wrote once that check allows the command, and a Grok deny
+// rule does not cover Shell.
 var stackTools = map[string][]string{
 	"go": {"Bash(go test:*)", "Bash(go build:*)", "Bash(go vet:*)", "Bash(gofmt:*)"},
 }

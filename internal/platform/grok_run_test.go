@@ -33,7 +33,7 @@ func baseGrok(t *testing.T, exe string) GrokRun {
 
 func TestGrokArgsRestrictTheAgentCommand(t *testing.T) {
 	r := baseGrok(t, "/Users/u/.local/bin/agent")
-	args, err := r.Args("squadab")
+	args, err := r.Args()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,18 +43,16 @@ func TestGrokArgsRestrictTheAgentCommand(t *testing.T) {
 	joined := "\n" + strings.Join(args, "\n") + "\n"
 	for _, want := range []string{
 		"\n--output-format\nstream-json\n",
-		"\n--permission-mode\ndontAsk\n",
+		"\n--permission-mode\nauto\n",
 		"\n--no-auto-update\n",
 		"\n--no-memory\n",
 		"\n--no-plan\n",
 		"\n--no-subagents\n",
 		"\n--disable-web-search\n",
 		"\n--verbatim\n",
-		"\n--sandbox\nsquadab\n",
 		"\n--cwd\n" + r.Dir + "\n",
 		"\n--tools\nRead,StrReplace,Write,Glob,Grep,Shell\n",
 		"\n--allow\nRead\n",
-		"\n--allow\nBash(go test:*)\n",
 		"\n--model\ngrok-4\n",
 		"\n--json-schema\n" + r.Schema + "\n",
 		"\n--deny\nRead(~/.ssh/**)\n",
@@ -65,8 +63,8 @@ func TestGrokArgsRestrictTheAgentCommand(t *testing.T) {
 			t.Errorf("missing %q in\n%s", want, joined)
 		}
 	}
-	if strings.Contains(joined, "--yolo") || strings.Contains(joined, "bypassPermissions") || strings.Contains(joined, "--always-approve") {
-		t.Fatalf("the run auto-approves tools:\n%s", joined)
+	if strings.Contains(joined, "--yolo") || strings.Contains(joined, "bypassPermissions") || strings.Contains(joined, "--always-approve") || strings.Contains(joined, "--sandbox") || strings.Contains(joined, "--allow\nBash(") {
+		t.Fatalf("the run skips the command check or passes a sandbox:\n%s", joined)
 	}
 	// Glob is read-only and has no permission prefix, so it is not an allow rule.
 	if strings.Contains(joined, "\n--allow\nGlob\n") {
@@ -97,15 +95,14 @@ func TestGrokRunRefusesUnsafeSetups(t *testing.T) {
 		r.Dir = t.TempDir()
 		r.DenyRead = []string{"/Users/u/.squad"}
 		mutate(&r)
-		if _, err := r.Args("squadab"); err == nil {
+		if _, err := r.Args(); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
 	}
 }
 
-func TestGrokRunParsesTheAgentResultAndRemovesTheSandboxFile(t *testing.T) {
-	exe, rec := fakeClaude(t, `cat .grok/sandbox.toml > "$REC/sandbox"
-echo '{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":2,"usage":{"inputTokens":3,"outputTokens":4,"cacheReadTokens":5,"cacheWriteTokens":6},"structured_output":{"decision":"refine"}}'`)
+func TestGrokRunParsesTheAgentResult(t *testing.T) {
+	exe, rec := fakeClaude(t, `echo '{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":2,"usage":{"inputTokens":3,"outputTokens":4,"cacheReadTokens":5,"cacheWriteTokens":6},"structured_output":{"decision":"refine"}}'`)
 	// fakeClaude does not export REC. Point the script at the record directory.
 	script, err := os.ReadFile(exe)
 	if err != nil {
@@ -128,16 +125,12 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done","num
 	if string(res.Structured) != `{"decision":"refine"}` {
 		t.Fatalf("structured: %s", res.Structured)
 	}
-	sandbox := readRec(t, rec, "sandbox")
-	if !strings.Contains(sandbox, "extends = \"workspace\"") || !strings.Contains(sandbox, "\"~/.ssh\"") || !strings.Contains(sandbox, "\"/Users/u/.squad\"") {
-		t.Fatalf("sandbox profile:\n%s", sandbox)
-	}
 	if _, err := os.Stat(filepath.Join(r.Dir, ".grok", "sandbox.toml")); !os.IsNotExist(err) {
-		t.Fatalf("sandbox file still in the worktree: %v", err)
+		t.Fatalf("a sandbox file was written: %v", err)
 	}
 	args := readRec(t, rec, "args")
-	if !strings.Contains(args, "--sandbox\n") || strings.Contains(args, "--sandbox\nworkspace\n") {
-		t.Fatalf("sandbox flag:\n%s", args)
+	if strings.Contains(args, "--sandbox\n") || !strings.Contains(args, "--permission-mode\nauto\n") {
+		t.Fatalf("args:\n%s", args)
 	}
 	if strings.TrimSpace(readRec(t, rec, "pwd")) != r.Dir {
 		t.Fatalf("cwd %q", readRec(t, rec, "pwd"))
@@ -156,193 +149,6 @@ func TestGrokRunCountsAReportedCostAsMeasured(t *testing.T) {
 	}
 }
 
-func TestGrokRunAppendsItsProfileAndRestoresAnExistingSandboxFile(t *testing.T) {
-	exe, rec := fakeClaude(t, `cat .grok/sandbox.toml > "$REC/sandbox"
-echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","usage":{"inputTokens":1,"outputTokens":1}}'`)
-	script, err := os.ReadFile(exe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(exe, []byte(strings.ReplaceAll(string(script), "$REC", rec)), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	r := baseGrok(t, exe)
-	if err := os.MkdirAll(filepath.Join(r.Dir, ".grok"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	kept := filepath.Join(r.Dir, ".grok", "sandbox.toml")
-	if err := os.WriteFile(kept, []byte("theirs\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.Run(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	during := readRec(t, rec, "sandbox")
-	if !strings.Contains(during, "theirs") || !strings.Contains(during, "extends = \"workspace\"") || !strings.Contains(during, "\"/Users/u/.squad\"") {
-		t.Fatalf("profile during the run:\n%s", during)
-	}
-	if strings.Contains(readRec(t, rec, "args"), "--sandbox\nworkspace\n") {
-		t.Fatal("an existing file must not select the built-in workspace profile")
-	}
-	b, err := os.ReadFile(kept)
-	if err != nil || string(b) != "theirs\n" {
-		t.Fatalf("existing sandbox file: %q %v", b, err)
-	}
-}
-
-func TestGrokRunUsesWorkspaceWhenTheCustomSandboxCannotStart(t *testing.T) {
-	exe, rec := grokScript(t, `n=0
-if [ -f "$REC/n" ]; then n=$(cat "$REC/n"); fi
-n=$((n+1))
-echo "$n" > "$REC/n"
-printf '%s\n' "$@" > "$REC/args"
-if [ "$n" = 1 ]; then
-  echo 'warning: sandbox could not be applied: Landlock not available' >&2
-  exit 1
-fi
-echo '{"type":"result","subtype":"success","is_error":false,"result":"done","usage":{"inputTokens":1,"outputTokens":1}}'`)
-	r := withoutShell(baseGrok(t, exe))
-	res, err := r.Run(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Status != api.RunSucceeded || res.Text != "done" || res.Error != "" {
-		t.Fatalf("%+v", res)
-	}
-	if n := strings.TrimSpace(readRec(t, rec, "n")); n != "2" {
-		t.Fatalf("launches: %q", n)
-	}
-	if !strings.Contains(readRec(t, rec, "args"), "--sandbox\nworkspace\n") {
-		t.Fatalf("second launch:\n%s", readRec(t, rec, "args"))
-	}
-	b, err := os.ReadFile(r.LogPath)
-	if err != nil || !strings.Contains(string(b), "sandbox fallback:") || !strings.Contains(string(b), "sandbox could not be applied") {
-		t.Fatalf("transcript %q %v", b, err)
-	}
-}
-
-func TestGrokRunDoesNotRetryWhenShellIsAllowed(t *testing.T) {
-	body := `n=0
-if [ -f "$REC/n" ]; then n=$(cat "$REC/n"); fi
-n=$((n+1))
-echo "$n" > "$REC/n"
-if [ "$n" = 1 ]; then
-  echo 'warning: sandbox could not be applied: Landlock not available' >&2
-  exit 1
-fi
-echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'`
-	for name, mutate := range map[string]func(*GrokRun){
-		"bash tool": nil,
-		"bash allow rule only": func(r *GrokRun) {
-			r.Tools = []string{"Read"}
-			r.Allowed = []string{"Read", "Bash(go test:*)"}
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			exe, rec := grokScript(t, body)
-			r := baseGrok(t, exe)
-			if mutate != nil {
-				mutate(&r)
-			}
-			res, err := r.Run(context.Background())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if res.Status != api.RunFailed || !strings.Contains(res.Error, "sandbox could not be applied") {
-				t.Fatalf("%+v", res)
-			}
-			if n := strings.TrimSpace(readRec(t, rec, "n")); n != "1" {
-				t.Fatalf("launches: %q", n)
-			}
-		})
-	}
-}
-
-func TestGrokRunDoesNotRetryAfterTheAgentPrintedOutput(t *testing.T) {
-	exe, rec := grokScript(t, `n=0
-if [ -f "$REC/n" ]; then n=$(cat "$REC/n"); fi
-n=$((n+1))
-echo "$n" > "$REC/n"
-if [ "$n" = 1 ]; then
-  echo '{"type":"tool_call","name":"Read"}'
-  echo 'warning: sandbox could not be applied: Landlock not available' >&2
-  exit 1
-fi
-echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'`)
-	r := withoutShell(baseGrok(t, exe))
-	res, err := r.Run(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Status != api.RunFailed || !strings.Contains(res.Error, "sandbox could not be applied") {
-		t.Fatalf("%+v", res)
-	}
-	if n := strings.TrimSpace(readRec(t, rec, "n")); n != "1" {
-		t.Fatalf("launches: %q", n)
-	}
-}
-
-func TestGrokRunRetryKeepsTheOriginalTimeout(t *testing.T) {
-	exe, rec := grokScript(t, `n=0
-if [ -f "$REC/n" ]; then n=$(cat "$REC/n"); fi
-n=$((n+1))
-echo "$n" > "$REC/n"
-if [ "$n" = 1 ]; then
-  sleep 1
-  echo 'warning: sandbox could not be applied: Landlock not available' >&2
-  exit 1
-fi
-sleep 30
-echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'`)
-	r := withoutShell(baseGrok(t, exe))
-	r.Timeout = 3 * time.Second
-	res, err := r.Run(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Status != api.RunFailed || !strings.Contains(res.Error, "timed out after") || strings.Contains(res.Error, "timed out after 3s") {
-		t.Fatalf("%+v", res)
-	}
-	if n := strings.TrimSpace(readRec(t, rec, "n")); n != "2" {
-		t.Fatalf("launches: %q", n)
-	}
-}
-
-func TestGrokRunRetrySharesTheTranscriptCap(t *testing.T) {
-	const warning = "warning: sandbox could not be applied: Landlock not available"
-	exe, rec := grokScript(t, `n=0
-if [ -f "$REC/n" ]; then n=$(cat "$REC/n"); fi
-n=$((n+1))
-echo "$n" > "$REC/n"
-if [ "$n" = 1 ]; then
-  echo '`+warning+`' >&2
-  exit 1
-fi
-echo '{"type":"result","subtype":"success","is_error":false,"result":"done","usage":{"inputTokens":1,"outputTokens":1}}'`)
-	note := "sandbox fallback: no result from the CLI: " + clean(warning) + "\n"
-	old := maxLogBytes
-	maxLogBytes = len(note) + 8
-	t.Cleanup(func() { maxLogBytes = old })
-	r := withoutShell(baseGrok(t, exe))
-	res, err := r.Run(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Status != api.RunSucceeded || res.Text != "done" || !res.LogTruncated {
-		t.Fatalf("%+v", res)
-	}
-	b, err := os.ReadFile(r.LogPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), "sandbox fallback:") || strings.Contains(string(b), `"result":"done"`) {
-		t.Fatalf("transcript:\n%s", b)
-	}
-	if n := strings.TrimSpace(readRec(t, rec, "n")); n != "2" {
-		t.Fatalf("launches: %q", n)
-	}
-}
-
 func grokScript(t *testing.T, body string) (exe, rec string) {
 	t.Helper()
 	exe, rec = fakeClaude(t, body)
@@ -354,12 +160,6 @@ func grokScript(t *testing.T, body string) (exe, rec string) {
 		t.Fatal(err)
 	}
 	return exe, rec
-}
-
-func withoutShell(r GrokRun) GrokRun {
-	r.Tools = []string{"Read", "Edit", "Write", "Glob", "Grep"}
-	r.Allowed = []string{"Read", "Edit", "Write", "Glob", "Grep"}
-	return r
 }
 
 func TestGrokRunDoesNotScrapeJSONWhenTheSchemaFlagWasAccepted(t *testing.T) {
@@ -411,6 +211,37 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"{
 	b, err := os.ReadFile(r.LogPath)
 	if err != nil || !strings.Contains(string(b), "schema fallback:") || !strings.Contains(string(b), "outputSchema") {
 		t.Fatalf("transcript %q %v", b, err)
+	}
+}
+
+func TestGrokRunRetriesWhenAStartupLineHidesTheSchemaRefusal(t *testing.T) {
+	const refused = "grok: still waiting for the background service to start (5s)\nError: outputSchema (--json-schema) does not apply to Cursor-managed inference, which cannot hold a reply to a JSON Schema"
+	exe, rec := grokScript(t, `n=0
+if [ -f "$REC/n" ]; then n=$(cat "$REC/n"); fi
+n=$((n+1))
+echo "$n" > "$REC/n"
+printf '%s\n' "$@" > "$REC/args$n"
+if [ "$n" = 1 ]; then
+  echo '{"type":"system","subtype":"init","permissionMode":"default"}'
+  echo '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Decide."}]}}'
+  printf '%s\n' '`+refused+`' >&2
+  exit 1
+fi
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"{\"decision\":\"needs_human\"}","usage":{"inputTokens":2,"outputTokens":3}}'`)
+	r := baseGrok(t, exe)
+	res, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != api.RunSucceeded || string(res.Structured) != `{"decision":"needs_human"}` {
+		t.Fatalf("%+v", res)
+	}
+	if n := strings.TrimSpace(readRec(t, rec, "n")); n != "2" {
+		t.Fatalf("launches: %q", n)
+	}
+	second := readRec(t, rec, "args2")
+	if strings.Contains(second, "--json-schema") || !strings.Contains(second, r.Schema) {
+		t.Fatalf("retry argv:\n%s", second)
 	}
 }
 
@@ -475,12 +306,43 @@ exit 3`)
 	}
 }
 
+func TestGrokRunLaunchesVersion2021(t *testing.T) {
+	testGrokRunLaunchesCheckedVersion(t, "grok 2.0.21 (87734434fd21, public 1.0.112) [unified]")
+}
+
+func TestGrokRunLaunchesVersion2030(t *testing.T) {
+	testGrokRunLaunchesCheckedVersion(t, "grok 2.0.30 (29e2cd0dffd3, public 1.0.121) [unified]")
+}
+
+func testGrokRunLaunchesCheckedVersion(t *testing.T, version string) {
+	t.Helper()
+	exe, rec := fakeClaude(t, `echo '{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":2,"usage":{"inputTokens":3,"outputTokens":4,"cacheReadTokens":5,"cacheWriteTokens":6},"structured_output":{"decision":"refine"}}'`)
+	r := baseGrok(t, exe)
+	r.Env = []string{"HOME=/Users/u", "PATH=/usr/bin:/bin", "SQUAD_CLI_VERSION=" + version}
+	res, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != api.RunSucceeded || res.Text != "done" {
+		t.Fatalf("%+v", res)
+	}
+	args := readRec(t, rec, "args")
+	for _, want := range []string{"--no-auto-update\n", "--permission-mode\nauto\n", "--json-schema\n"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("missing %q in\n%s", want, args)
+		}
+	}
+	if strings.Contains(args, "--sandbox\n") {
+		t.Fatalf("sandbox flag:\n%s", args)
+	}
+}
+
 func TestGrokRunRefusesAnUnknownCLIVersion(t *testing.T) {
 	exe, rec := fakeClaude(t, `echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'`)
 	r := baseGrok(t, exe)
 	r.Env = []string{"HOME=/Users/u", "PATH=/usr/bin:/bin", "SQUAD_CLI_VERSION=grok 9.0.0"}
 	_, err := r.Run(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "no implementation") || !strings.Contains(err.Error(), "9.0.0") {
+	if err == nil || !strings.Contains(err.Error(), "no implementation") || !strings.Contains(err.Error(), "9.0.0") || !strings.Contains(err.Error(), grokVersionList) {
 		t.Fatal(err)
 	}
 	if _, statErr := os.Stat(filepath.Join(rec, "args")); !os.IsNotExist(statErr) {
@@ -501,28 +363,5 @@ func TestGrokRunRefusesAVersionThatIsNotTheLauncher(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(rec, "args")); !os.IsNotExist(statErr) {
 		t.Fatal("a non-launcher version still launched")
-	}
-}
-
-func TestGrokRunRefusesASymlinkedSandboxFile(t *testing.T) {
-	exe, _ := fakeClaude(t, `echo '{"type":"result"}'`)
-	r := baseGrok(t, exe)
-	outside := t.TempDir()
-	target := filepath.Join(outside, "sandbox.toml")
-	if err := os.WriteFile(target, []byte("secret\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(filepath.Join(r.Dir, ".grok"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(target, filepath.Join(r.Dir, ".grok", "sandbox.toml")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "symlink") {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(target)
-	if err != nil || string(b) != "secret\n" {
-		t.Fatalf("symlink target changed: %q %v", b, err)
 	}
 }
