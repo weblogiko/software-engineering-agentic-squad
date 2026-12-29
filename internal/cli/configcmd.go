@@ -11,11 +11,11 @@ import (
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/config"
 )
 
-// runConfig is `squad config`. The only setting it changes is which one AI
-// platform a Sweep launches. That choice stays in the host config (ADR 0003).
+// runConfig is `squad config`. It changes host settings only: which one AI
+// platform a Sweep launches, and how long one Agent Run may last (ADR 0003).
 func runConfig(ctx context.Context, e *Env, args []string) error {
 	if len(args) == 0 {
-		return usageErr("missing subcommand (platform)")
+		return usageErr("missing subcommand (platform or timeout)")
 	}
 	if args[0] == "-h" || args[0] == "--help" {
 		return flag.ErrHelp
@@ -23,9 +23,54 @@ func runConfig(ctx context.Context, e *Env, args []string) error {
 	switch args[0] {
 	case "platform":
 		return runConfigPlatform(ctx, e, args[1:])
+	case "timeout":
+		return runConfigTimeout(e, args[1:])
 	default:
 		return usageErr("unknown subcommand %q", args[0])
 	}
+}
+
+// runConfigTimeout prints how long one Agent Run may last, or sets it.
+// With no argument it prints the current value. A duration is whole minutes
+// (360), or 6h, 90m, or 1h30m.
+func runConfigTimeout(e *Env, args []string) error {
+	fs := newFlagSet("config timeout", e)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 1 {
+		return usageErr("unexpected arguments: %v", fs.Args())
+	}
+	var n int
+	set := fs.NArg() == 1
+	if set {
+		parsed, err := config.ParseRunTimeout(fs.Arg(0))
+		if err != nil {
+			return usageErr("%v", err)
+		}
+		n = parsed
+	}
+	p, err := e.Paths()
+	if err != nil {
+		return err
+	}
+	host, exists, err := config.Load(p.ConfigFile)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("no host config yet; run `squad init`")
+	}
+	if !set {
+		fmt.Fprintln(e.Stdout, config.FormatRunTimeout(host.RunTimeoutMinutes))
+		return nil
+	}
+	host.RunTimeoutMinutes = n
+	if err := config.Save(p.ConfigFile, host); err != nil {
+		return err
+	}
+	fmt.Fprintf(e.Stdout, "One agent may run for %s\n", config.FormatRunTimeout(n))
+	return nil
 }
 
 // runConfigPlatform prints the enabled platform, or switches to the named one

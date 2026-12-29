@@ -170,6 +170,7 @@ One binary, `squad`. Only the first eight commands exist so far; the rest are th
 | `squad hub serve` | Run the Hub server. | yes |
 | `squad user add\|passwd\|role\|remove\|list` | Manage Hub users (host only). | yes |
 | `squad config platform` | Show or switch the one AI platform this machine launches. Host only. | yes |
+| `squad config timeout` | Show or set how long one agent may run (`6h`, `90m`, `1h30m`, or whole minutes). Host only. Default 6 hours. | yes |
 | `squad uninstall` | Guided removal: the scheduled job, the `squad` binary and, if you choose, the squad home (config, Hub database, logs, secrets). | yes |
 | `squad version` | Print the version. | yes |
 | `squad doctor` | Re-run the pre-flight checks. | not yet |
@@ -182,12 +183,13 @@ One binary, `squad`. Only the first eight commands exist so far; the rest are th
 3. **Project board**: the GitHub Project as `owner/number`, read off its URL. It shows which columns it will add.
 4. **Repositories**: each as `owner/name`, with its main language. It checks your token can push and that the default branch is protected. If GitHub can't say (a free private repo), it explains the risk and asks whether you accept it on this machine.
 5. **Agents**: a preset (none yet, Solo dev, Delivery team, Full squad).
-6. **How often to check**: default **30 minutes**, minimum 2.
-7. **Review**: a summary of everything, then one confirmation.
+6. **How often to check**: default **30 minutes**, minimum 2. This is how often a Sweep starts.
+7. **How long one agent may run**: default **6 hours**, from 1 minute to 24 hours. An implementation that builds and tests can need hours. Change it later with `squad config timeout 6h`.
+8. **Review**: a summary of everything, then one confirmation.
 
 Nothing is changed on your machine or on GitHub until you confirm, so you can quit at any question to stop with nothing changed, or go back to the previous step with your answers kept. Ctrl-C also stops. After you confirm, it adds any missing board columns, writes the Hub configuration and the host config, generates the Hub-Runner secret, and installs the schedule last (`launchd` on macOS, a `systemd` timer on Linux, `cron` as fallback). It is **idempotent**: run it again and each question suggests your current answer, only what differs is changed, and it never duplicates a job or column. It never deletes anything. There is no dry-run flag. The Hub creates its self-signed certificate the first time you run `squad hub serve`.
 
-For scripts there is a non-interactive form: `squad init --non-interactive --token-stdin` with `--platforms` (`claude` or `grok`, one of them), `--grok-path`, `--board`, `--update-board`, `--repos`, `--agents`, `--interval` and `--ack-unprotected` (see `squad init --help`). It runs the same checks and stops at the first failure. `--board` sets the single Board. Once the config stores several Boards, `--update-board owner/number` adds or updates that one Board and leaves the others in place, and `--repos` then replaces that Board's repos. There is no flag that takes the token itself, so it never appears in a command line.
+For scripts there is a non-interactive form: `squad init --non-interactive --token-stdin` with `--platforms` (`claude` or `grok`, one of them), `--grok-path`, `--board`, `--update-board`, `--repos`, `--agents`, `--interval`, `--run-timeout` (`6h`, `90m`, `1h30m`, or a whole number of minutes) and `--ack-unprotected` (see `squad init --help`). It runs the same checks and stops at the first failure. `--board` sets the single Board. Once the config stores several Boards, `--update-board owner/number` adds or updates that one Board and leaves the others in place, and `--repos` then replaces that Board's repos. There is no flag that takes the token itself, so it never appears in a command line.
 
 
 ### Install details

@@ -124,6 +124,8 @@ func TestConfigPlatformUsage(t *testing.T) {
 		{"config", "platform", "--path", "/usr/bin/claude"},
 		{"config", "platform", "claude", "--path", "claude"},
 		{"config", "platform", "grok", "extra"},
+		{"config", "timeout", "6h", "extra"},
+		{"config", "timeout", "30s"},
 	}
 	for _, args := range cases {
 		errb.Reset()
@@ -133,5 +135,41 @@ func TestConfigPlatformUsage(t *testing.T) {
 	}
 	if code := Run(context.Background(), []string{"config", "platform"}, e); code != 1 || !strings.Contains(errb.String(), "squad init") {
 		t.Fatalf("missing config: %d %s", code, errb.String())
+	}
+}
+
+func TestConfigTimeoutShowsAndSets(t *testing.T) {
+	e, out, errb, p := configEnv(t)
+	if code := Run(context.Background(), []string{"config", "timeout"}, e); code != 1 || !strings.Contains(errb.String(), "squad init") {
+		t.Fatalf("missing config: %d %s", code, errb.String())
+	}
+	savePlatforms(t, p, map[string]config.PlatformConfig{
+		"claude": {Enabled: true, Path: "/usr/bin/claude"},
+	})
+	errb.Reset()
+	if code := Run(context.Background(), []string{"config", "timeout"}, e); code != 0 {
+		t.Fatalf("%d %s", code, errb.String())
+	}
+	if out.String() != "6h\n" {
+		t.Fatalf("%q", out.String())
+	}
+	out.Reset()
+	if code := Run(context.Background(), []string{"config", "timeout", "90m"}, e); code != 0 {
+		t.Fatalf("%d\n%s\n%s", code, out.String(), errb.String())
+	}
+	if out.String() != "One agent may run for 1h30m\n" {
+		t.Fatalf("%q", out.String())
+	}
+	host, _, err := config.Load(p.ConfigFile)
+	if err != nil || host.RunTimeoutMinutes != 90 || !host.Platforms["claude"].Enabled || host.Platforms["claude"].Path != "/usr/bin/claude" {
+		t.Fatalf("%+v %v", host, err)
+	}
+	errb.Reset()
+	if code := Run(context.Background(), []string{"config", "timeout", "25h"}, e); code != 2 {
+		t.Fatalf("code %d %s", code, errb.String())
+	}
+	host, _, _ = config.Load(p.ConfigFile)
+	if host.RunTimeoutMinutes != 90 {
+		t.Fatalf("a refused value was saved: %d", host.RunTimeoutMinutes)
 	}
 }

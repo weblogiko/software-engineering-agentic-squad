@@ -34,7 +34,7 @@ func answers(a ...string) string { return strings.Join(a, "\n") + "\n" }
 
 // happy is a complete run: claude, the Board, one repo in Go, the Solo dev
 // preset, the default interval, then yes.
-var happy = answers("claude", "acme/1", "acme/api", "go", "", "2", "", "y")
+var happy = answers("claude", "acme/1", "acme/api", "go", "", "2", "", "", "y")
 
 func TestWizardFullRunGuidesEveryStepAndAppliesOnlyAfterConfirm(t *testing.T) {
 	w := newInitWorld(t)
@@ -45,15 +45,16 @@ func TestWizardFullRunGuidesEveryStepAndAppliesOnlyAfterConfirm(t *testing.T) {
 	out := w.out.String()
 	for _, want := range []string{
 		"Welcome to the Software Engineering Agentic Squad setup",
-		"Step 1 of 7: Your AI tools", "Available providers: claude, grok",
+		"Step 1 of 8: Your AI tools", "Available providers: claude, grok",
 		"Which AI tool should the Squad use?", "Name one. A Sweep launches that tool", "claude auth login",
-		"Step 2 of 7: Your GitHub token", "https://github.com/settings/tokens/new", "`repo` and `project`", "never given to an AI tool",
-		"Step 3 of 7: Your Project board", "https://github.com/orgs/acme/projects/3   ->  acme/3",
-		"Step 4 of 7: Repositories to watch", "never be able to", "merge them", "Repository (owner/name) [continue]",
-		"Step 5 of 7: Which agents to switch on", "Solo dev",
-		"Step 6 of 7: How often to check",
-		"Step 7 of 7: Review and confirm", "add columns: Refining, Ready, In Review, Needs Human",
-		"Repository:    acme/api (go)", "Apply these changes?",
+		"Step 2 of 8: Your GitHub token", "https://github.com/settings/tokens/new", "`repo` and `project`", "never given to an AI tool",
+		"Step 3 of 8: Your Project board", "https://github.com/orgs/acme/projects/3   ->  acme/3",
+		"Step 4 of 8: Repositories to watch", "never be able to", "merge them", "Repository (owner/name) [continue]",
+		"Step 5 of 8: Which agents to switch on", "Solo dev",
+		"Step 6 of 8: How often to check",
+		"Step 7 of 8: How long one agent may run", "squad config timeout",
+		"Step 8 of 8: Review and confirm", "add columns: Refining, Ready, In Review, Needs Human",
+		"Repository:    acme/api (go)", "Run timeout:   6h", "Apply these changes?",
 		"All set. Next steps:", "squad user add <name>",
 	} {
 		if !strings.Contains(out, want) {
@@ -82,7 +83,7 @@ func TestWizardFullRunGuidesEveryStepAndAppliesOnlyAfterConfirm(t *testing.T) {
 func TestWizardChangesNothingUntilConfirmed(t *testing.T) {
 	w := newInitWorld(t)
 	w.asTerminal(initToken)
-	if code := w.init(answers("claude", "acme/1", "acme/api", "go", "", "2", "", "n")); code != 0 {
+	if code := w.init(answers("claude", "acme/1", "acme/api", "go", "", "2", "", "", "n")); code != 0 {
 		t.Fatalf("declining is not an error: %d\n%s", code, w.errb)
 	}
 	if !strings.Contains(w.out.String(), "nothing was changed") {
@@ -97,7 +98,7 @@ func TestWizardChangesNothingUntilConfirmed(t *testing.T) {
 func TestWizardRetriesABadTokenThenGivesUp(t *testing.T) {
 	w := newInitWorld(t)
 	prompts := w.asTerminal("ghp_wrong", "two words", initToken)
-	if code := w.init(answers("claude", "acme/1", "", "", "", "", "y")); code != 0 {
+	if code := w.init(answers("claude", "acme/1", "", "", "", "", "", "y")); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
 	}
 	out := w.out.String()
@@ -134,7 +135,7 @@ func TestWizardReasksForABadBoardAndBadRepoAndLanguage(t *testing.T) {
 		"nonsense", "acme/9", "acme/1", // board: bad shape, not found, ok
 		"nope", "acme/open", "acme/missing", // repo: bad shape, unprotected, not found
 		"acme/api", "cobol", "go", "", // repo ok, bad language, ok, done
-		"7", "2", "", "y") // agents: bad choice, preset 2
+		"7", "2", "", "", "y") // agents: bad choice, preset 2
 	if code := w.init(in); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
 	}
@@ -155,7 +156,7 @@ func TestWizardOffersToAcceptUnverifiableProtection(t *testing.T) {
 	w.gh.AddRepo("acme/free", githubtest.Protection{Mode: "forbidden"})
 	w.asTerminal(initToken)
 	// Decline first: the repo is not added. Then accept.
-	in := answers("claude", "acme/1", "acme/free", "n", "acme/free", "y", "go", "", "1", "", "y")
+	in := answers("claude", "acme/1", "acme/free", "n", "acme/free", "y", "go", "", "1", "", "", "y")
 	if code := w.init(in); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
 	}
@@ -190,7 +191,7 @@ func TestWizardHelpsWhenAnAIToolIsNotLoggedIn(t *testing.T) {
 		loggedIn = true // the next check will pass
 		return out, code, err
 	}
-	if code := w.init(answers("claude", "retry", "acme/1", "", "1", "", "y")); code != 0 {
+	if code := w.init(answers("claude", "retry", "acme/1", "", "1", "", "", "y")); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
 	}
 	if !strings.Contains(w.out.String(), "claude isn't ready. Fix the problem above") {
@@ -226,7 +227,7 @@ func TestWizardAsksForTheGrokPath(t *testing.T) {
 		return nil, 127, errors.New("unexpected")
 	}
 	w.asTerminal(initToken)
-	if code := w.init(answers("grok", "/opt/grok/agent", "acme/1", "", "1", "", "y")); code != 0 {
+	if code := w.init(answers("grok", "/opt/grok/agent", "acme/1", "", "1", "", "", "y")); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
 	}
 	out := w.out.String()
@@ -250,8 +251,8 @@ func TestWizardRerunKeepsEverythingAndChangesNothing(t *testing.T) {
 	}
 	prompts := w.asTerminal() // a re-run must not ask for the token again
 	w.sched = nil
-	// platforms Enter, keep token y, board Enter, keep repos y, no new repo, agents Enter (keep), interval Enter, confirm y
-	if code := w.init(answers("", "y", "", "y", "", "", "", "y")); code != 0 {
+	// platforms Enter, keep token y, board Enter, keep repos y, no new repo, agents Enter (keep), interval Enter, timeout Enter, confirm y
+	if code := w.init(answers("", "y", "", "y", "", "", "", "", "y")); code != 0 {
 		t.Fatalf("rerun: %d\n%s\n%s", code, w.out, w.errb)
 	}
 	out := w.out.String()
@@ -276,8 +277,8 @@ func TestWizardAddsASecondBoardWithoutCopyingRepos(t *testing.T) {
 	w.gh.AddProject("acme", 2)
 	w.asTerminal()
 	// keep platform, keep token, name the new Project, keep the first and add,
-	// attach only acme/web, keep agents, keep interval, confirm.
-	in := answers("", "y", "acme/2", "y", "acme/web", "javascript", "", "", "", "y")
+	// attach only acme/web, keep agents, keep interval, keep timeout, confirm.
+	in := answers("", "y", "acme/2", "y", "acme/web", "javascript", "", "", "", "", "y")
 	if code := w.init(in); code != 0 {
 		t.Fatalf("add: %d\n%s\n%s", code, w.out, w.errb)
 	}
@@ -316,7 +317,7 @@ func TestWizardReplacesAStoredTokenThatStoppedWorking(t *testing.T) {
 	}
 	w.gh.Token = "ghp_rotated_token"
 	w.asTerminal("ghp_rotated_token")
-	if code := w.init(answers("", "", "y", "", "", "", "y")); code != 0 {
+	if code := w.init(answers("", "", "y", "", "", "", "", "y")); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
 	}
 	if !strings.Contains(w.out.String(), "no longer works") {
@@ -363,7 +364,7 @@ func TestWizardAcceptsATildePathWhenNothingIsInstalled(t *testing.T) {
 		return nil, 127, errors.New("unexpected")
 	}
 	w.asTerminal(initToken)
-	if code := w.init(answers("grok", "~/bin/agent", "acme/1", "", "1", "", "y")); code != 0 {
+	if code := w.init(answers("grok", "~/bin/agent", "acme/1", "", "1", "", "", "y")); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
 	}
 	host, _, _ := config.Load(w.paths.ConfigFile)
@@ -389,7 +390,7 @@ func TestWizardAcceptsAPathTypedAfterAFailedCheck(t *testing.T) {
 	}
 	w.asTerminal(initToken)
 	// After a failed check the user chooses Enter a path, then types the path.
-	if code := w.init(answers("grok", "/opt/not-grok", "path", good, "acme/1", "", "1", "", "y")); code != 0 {
+	if code := w.init(answers("grok", "/opt/not-grok", "path", good, "acme/1", "", "1", "", "", "y")); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
 	}
 	if !strings.Contains(w.out.String(), "isn't ready") {
@@ -425,7 +426,7 @@ func TestWizardUsesTheGrokLauncherItFinds(t *testing.T) {
 	}
 	w.asTerminal(initToken)
 	// No path answer: a found launcher is used without asking.
-	if code := w.init(answers("grok", "acme/1", "", "1", "", "y")); code != 0 {
+	if code := w.init(answers("grok", "acme/1", "", "1", "", "", "y")); code != 0 {
 		t.Fatalf("%d\n%s\n%s", code, w.out, w.errb)
 	}
 	out := w.out.String()
@@ -472,7 +473,7 @@ func TestWizardBackReturnsToThePreviousStepAndKeepsAnswers(t *testing.T) {
 	w := newInitWorld(t)
 	prompts := w.asTerminal(initToken)
 	// board: back (to the token step), keep the token, then carry on as in happy.
-	in := answers("claude", "back", "y", "acme/1", "acme/api", "go", "", "2", "", "y")
+	in := answers("claude", "back", "y", "acme/1", "acme/api", "go", "", "2", "", "", "y")
 	if code := w.init(in); code != 0 {
 		t.Fatalf("exit %d\n%s\n%s", code, w.out, w.errb)
 	}
@@ -482,7 +483,7 @@ func TestWizardBackReturnsToThePreviousStepAndKeepsAnswers(t *testing.T) {
 	if !strings.Contains(w.out.String(), "You already gave me a working token") {
 		t.Fatal(w.out.String())
 	}
-	if strings.Count(w.out.String(), "Step 2 of 7") != 2 {
+	if strings.Count(w.out.String(), "Step 2 of 8") != 2 {
 		t.Fatalf("step 2 should be shown twice:\n%s", w.out)
 	}
 }
@@ -491,7 +492,7 @@ func TestWizardBackKeepsRepositoriesAlreadyAdded(t *testing.T) {
 	w := newInitWorld(t)
 	w.asTerminal(initToken)
 	// Add a repo, go back to the board, accept it, keep the repo, finish.
-	in := answers("claude", "acme/1", "acme/api", "go", "back", "", "y", "", "2", "", "y")
+	in := answers("claude", "acme/1", "acme/api", "go", "back", "", "y", "", "2", "", "", "y")
 	if code := w.init(in); code != 0 {
 		t.Fatalf("exit %d\n%s\n%s", code, w.out, w.errb)
 	}
@@ -506,7 +507,7 @@ func TestWizardBackKeepsRepositoriesAlreadyAdded(t *testing.T) {
 func TestWizardBackAtTheFirstQuestionSaysSo(t *testing.T) {
 	w := newInitWorld(t)
 	w.asTerminal(initToken)
-	if code := w.init(answers("back", "claude", "acme/1", "acme/api", "go", "", "2", "", "y")); code != 0 {
+	if code := w.init(answers("back", "claude", "acme/1", "acme/api", "go", "", "2", "", "", "y")); code != 0 {
 		t.Fatalf("exit %d\n%s\n%s", code, w.out, w.errb)
 	}
 	if !strings.Contains(w.out.String(), "nothing to go back to") {
@@ -517,14 +518,27 @@ func TestWizardBackAtTheFirstQuestionSaysSo(t *testing.T) {
 func TestWizardBackFromTheConfirmationChangesNothingUntilYes(t *testing.T) {
 	w := newInitWorld(t)
 	w.asTerminal(initToken)
-	// At the confirmation go back to the interval, change it, then confirm.
-	in := answers("claude", "acme/1", "", "1", "", "back", "45", "y")
+	// At the confirmation go back to the run timeout, change it, then confirm.
+	in := answers("claude", "acme/1", "", "1", "", "", "back", "90m", "y")
 	if code := w.init(in); code != 0 {
 		t.Fatalf("exit %d\n%s\n%s", code, w.out, w.errb)
 	}
 	host, _, _ := config.Load(w.paths.ConfigFile)
-	if host.Schedule.IntervalMinutes != 45 {
-		t.Fatalf("interval %d\n%s", host.Schedule.IntervalMinutes, w.out)
+	if host.RunTimeoutMinutes != 90 {
+		t.Fatalf("timeout %d\n%s", host.RunTimeoutMinutes, w.out)
+	}
+}
+
+func TestWizardSetsTheAgentRunTimeout(t *testing.T) {
+	w := newInitWorld(t)
+	w.asTerminal(initToken)
+	in := answers("claude", "acme/1", "", "1", "", "90m", "y")
+	if code := w.init(in); code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, w.out, w.errb)
+	}
+	host, _, _ := config.Load(w.paths.ConfigFile)
+	if host.RunTimeoutMinutes != 90 {
+		t.Fatalf("timeout %d\n%s", host.RunTimeoutMinutes, w.out)
 	}
 }
 
@@ -539,7 +553,7 @@ func TestWizardShowsBackAndQuitOnEveryScreenAndPrompt(t *testing.T) {
 		t.Fatalf("%d of %d step screens show the hint", n, wizardSteps)
 	}
 	for _, l := range strings.Split(out, "\n") {
-		if strings.Contains(l, "Minutes between checks") || strings.Contains(l, "Which Project?") {
+		if strings.Contains(l, "Minutes between checks") || strings.Contains(l, "How long one agent may run [") || strings.Contains(l, "Which Project?") {
 			if !strings.Contains(l, "(back, quit): ") {
 				t.Errorf("prompt without the hint: %q", l)
 			}

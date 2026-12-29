@@ -16,11 +16,9 @@ import (
 	"github.com/weblogiko/software-engineering-agentic-squad/internal/secrets"
 )
 
-// Limits on one Agent Run until they become configurable.
-const (
-	runBudgetUSD = 2.0
-	runTimeout   = 30 * time.Minute
-)
+// runBudgetUSD is the Claude spend cap for one Agent Run. How long the run
+// may last comes from the host config.
+const runBudgetUSD = 2.0
 
 // stackTools are the commands an Implementation Agent may run without asking,
 // by repo stack. Everything else in Bash is denied, but this is NOT a security
@@ -75,7 +73,7 @@ func buildWorkers(e *Env, p config.Paths, host config.Config, token secrets.Secr
 	if grok {
 		platformName = "grok"
 	}
-	tmpl := func() launchTmpl { return newLaunch(exe, grok, p, env) }
+	tmpl := func() launchTmpl { return newLaunch(exe, grok, p, env, host.RunTimeout()) }
 	return &runner.Workers{Platform: platformName, PM: func(gh *github.Client) *runner.PM {
 		// The PM judges text; its tool set is a single Read in an empty directory.
 		run := tmpl()
@@ -155,14 +153,14 @@ type launchTmpl struct {
 	grok   *platform.GrokRun
 }
 
-func newLaunch(exe string, grok bool, p config.Paths, env []string) launchTmpl {
+func newLaunch(exe string, grok bool, p config.Paths, env []string, timeout time.Duration) launchTmpl {
 	if grok {
 		return launchTmpl{grok: &platform.GrokRun{
-			Exe: exe, Timeout: runTimeout, DenyRead: p.ProtectedPaths(), Env: env,
+			Exe: exe, Timeout: timeout, DenyRead: p.ProtectedPaths(), Env: env,
 		}}
 	}
 	return launchTmpl{claude: platform.ClaudeRun{
-		Exe: exe, MaxBudgetUSD: runBudgetUSD, Timeout: runTimeout,
+		Exe: exe, MaxBudgetUSD: runBudgetUSD, Timeout: timeout,
 		DenyRead: p.ProtectedPaths(), Env: env,
 	}}
 }

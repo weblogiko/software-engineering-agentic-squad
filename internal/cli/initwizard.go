@@ -18,7 +18,7 @@ import (
 // Stacks the Squad has agents for (see README).
 var stacks = []string{"go", "python", "javascript", "rust", "java", "cpp", "csharp", "opentofu"}
 
-const wizardSteps = 7
+const wizardSteps = 8
 
 func (u *initUI) step(n int, title string) {
 	u.say("")
@@ -66,6 +66,7 @@ func runWizard(ctx context.Context, e *Env, u *initUI, f initFlags, st *initStat
 		func(f initFlags) error { return wizRepos(ctx, u, f, st) },
 		func(f initFlags) error { return wizAgents(u, f, st) },
 		func(f initFlags) error { return wizInterval(u, f, st) },
+		func(f initFlags) error { return wizRunTimeout(u, f, st) },
 		func(initFlags) error {
 			ok, err := wizConfirm(u, st)
 			applied = ok
@@ -101,7 +102,7 @@ func runWizard(ctx context.Context, e *Env, u *initUI, f initFlags, st *initStat
 // step shows the answer the user gave, not the original flag.
 func revisitFlags(f initFlags) initFlags {
 	f.platforms, f.claudePath, f.grokPath = "", "", ""
-	f.board, f.repos, f.agents, f.interval = "", "", "", 0
+	f.board, f.repos, f.agents, f.interval, f.runTimeout = "", "", "", 0, ""
 	f.updateBoard.value = ""
 	f.replaceToken = false
 	return f
@@ -859,6 +860,7 @@ func wizInterval(u *initUI, f initFlags, st *initState) error {
 	u.step(6, "How often to check")
 	u.say("A scheduled job on this machine will look at your board and repositories every")
 	u.say("so often. If nothing changed it ends right away and spends no AI tokens.")
+	u.say("This decides how often a Sweep starts. How long one agent may run is the next question.")
 	u.say("Shorter means quicker reactions; 30 minutes is a good start. The minimum is %d.", config.MinIntervalMinutes)
 	def := st.newHost.Schedule.IntervalMinutes
 	if f.interval != 0 {
@@ -885,10 +887,47 @@ func wizInterval(u *initUI, f initFlags, st *initState) error {
 	}
 }
 
-// ---- 7. Confirm ----
+// ---- 7. How long one agent may run ----
+
+func wizRunTimeout(u *initUI, f initFlags, st *initState) error {
+	u.step(7, "How long one agent may run")
+	u.say("One agent stops if it is still going after this long. An implementation that")
+	u.say("builds and tests can need hours. %s is the default. The shortest is %s and", config.FormatRunTimeout(config.DefaultRunTimeoutMinutes), config.FormatRunTimeout(config.MinRunTimeoutMinutes))
+	u.say("the longest is %s.", config.FormatRunTimeout(config.MaxRunTimeoutMinutes))
+	u.say("You can change it later with: squad config timeout %s", config.FormatRunTimeout(config.DefaultRunTimeoutMinutes))
+	def := st.newHost.RunTimeoutMinutes
+	if def == 0 {
+		def = config.DefaultRunTimeoutMinutes
+	}
+	if f.runTimeout != "" {
+		n, err := config.ParseRunTimeout(f.runTimeout)
+		if err != nil {
+			return err
+		}
+		def = n
+	}
+	for {
+		ans, err := u.ask("How long one agent may run", config.FormatRunTimeout(def), func(s string) error {
+			_, err := config.ParseRunTimeout(s)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		n, err := config.ParseRunTimeout(ans)
+		if err != nil {
+			u.say("%s", err.Error())
+			continue
+		}
+		st.newHost.RunTimeoutMinutes = n
+		return nil
+	}
+}
+
+// ---- 8. Confirm ----
 
 func wizConfirm(u *initUI, st *initState) (bool, error) {
-	u.step(7, "Review and confirm")
+	u.step(8, "Review and confirm")
 	var pl []string
 	for _, n := range config.KnownPlatforms {
 		if pc, ok := st.newHost.Platforms[n]; ok && pc.Enabled {
@@ -937,6 +976,7 @@ func wizConfirm(u *initUI, st *initState) (bool, error) {
 		u.say("  Agents:        %s", strings.Join(st.want.EnabledAgents, ", "))
 	}
 	u.say("  Schedule:      a Sweep every %d minutes", st.newHost.Schedule.IntervalMinutes)
+	u.say("  Run timeout:   %s", config.FormatRunTimeout(st.newHost.RunTimeoutMinutes))
 	u.say("")
 	u.say("Nothing is deleted. The schedule is installed last, once everything else worked.")
 	ok, err := u.yesNo("Apply these changes?", true)
